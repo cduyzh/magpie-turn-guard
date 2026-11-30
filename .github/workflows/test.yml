@@ -1,0 +1,33 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run check
+      - run: npm pack --dry-run
+  magpie-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: yetone/magpie
+          ref: 93ce0f423da24aca5db98bd3ff4bc8e3598a9dd5
+          path: .magpie-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .magpie-source/go.mod
+          cache-dependency-path: .magpie-source/go.sum
+      - run: node scripts/test-magpie.mjs .magpie-source

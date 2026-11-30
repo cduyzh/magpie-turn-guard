@@ -1,0 +1,292 @@
+package turnguard_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/codexsummary"
+	"github.com/yetone/magpie/internal/gwmw"
+	"github.com/yetone/magpie/internal/middleware"
+	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/settings"
+)
+
+func install(t *testing.T, options map[string]any) {
+	t.Helper()
+	root := os.Getenv("MAGPIE_TURN_GUARD_ROOT")
+	if root == "" {
+		t.Fatal("Run through scripts/test-magpie.mjs so the plugin and configuration are isolated")
+	}
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	appdir.UseExecutable("")
+	dir := settings.Dir()
+	rel, err := filepath.Rel(config, dir)
+	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		t.Fatalf("Refusing to write outside isolated configuration: %q", dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: root, Options: options}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugins.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() {
+		for name, state := range middleware.States() {
+			if state.Error != "" || state.Last != "" || state.Failures != 0 {
+				t.Errorf("Magpie JavaScript engine failed for %s: %+v", name, state)
+			}
+		}
+		middleware.Reload()
+	})
+}
+
+func request(t *testing.T, body []byte, provider, requestPath string) ([]byte, *middleware.Reject) {
+	t.Helper()
+	return requestAs(t, body, provider, requestPath, "responses")
+}
+
+func requestAs(t *testing.T, body []byte, provider, requestPath, protocol string) ([]byte, *middleware.Reject) {
+	t.Helper()
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatal(err)
+	}
+	run := middleware.Begin(middleware.Info{Protocol: protocol, Model: req.Model, Path: requestPath, Agent: "codex", Stream: true})
+	if run == nil {
+		t.Fatal("Magpie did not load the package as middleware")
+	}
+	defer run.End()
+	result, rejected := run.Request(body)
+	if rejected == nil && provider != "" {
+		result = run.Tried(result, gwmw.To{ID: provider, Name: provider, Model: "test"})
+	}
+	return result, rejected
+}
+
+func history(n int) []map[string]any {
+	items := make([]map[string]any, 0, n*2+1)
+	for i := 0; i < n; i++ {
+		items = append(items,
+			map[string]any{"type": "message", "role": "user", "content": "continue"},
+			map[string]any{"type": "message", "role": "assistant", "content": "working"})
+	}
+	return append(items, map[string]any{"type": "message", "role": "user", "content": "continue"})
+}
+
+func bodyFor(model string, items []map[string]any) []byte {
+	b, _ := json.Marshal(map[string]any{"model": model, "stream": true, "input": items})
+	return b
+}
+
+func hasReminder(b []byte) bool { return bytes.Contains(b, []byte("/compact")) }
+
+func TestDefaultWarnAndStopBoundaries(t *testing.T) {
+	install(t, nil)
+	for _, n := range []int{0, 79, 80, 89, 90} {
+		in := bodyFor("xingchiapi/test", history(n))
+		out, rej := request(t, in, "xingchiapi", "/v1/responses")
+		if n >= 90 {
+			if rej == nil || rej.Status != 400 || !strings.Contains(rej.Message, "/compact") {
+				t.Fatalf("at %d: expected actionable non-retryable pause, got %s, %+v", n, out, rej)
+			}
+			continue
+		}
+		if rej != nil {
+			t.Fatalf("at %d: unexpected reject %+v", n, rej)
+		}
+		if hasReminder(out) != (n >= 80) {
+			t.Fatalf("at %d: reminder=%v", n, hasReminder(out))
+		}
+	}
+}
+
+func TestOtherProvidersKeepExactRequestBytes(t *testing.T) {
+	install(t, nil)
+	in := append([]byte(" \n"), bodyFor("another/test", history(100))...)
+	in = append(in, []byte("  \n")...)
+	out, rej := request(t, in, "another", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("an unconfigured provider was changed: reject=%+v equal=%v", rej, bytes.Equal(in, out))
+	}
+}
+
+func TestArbitraryProviderOptions(t *testing.T) {
+	install(t, map[string]any{"providers": map[string]any{"another": map[string]any{"warnAt": 2, "stopAt": 3}}, "language": "zh-CN"})
+	out, rej := request(t, bodyFor("another/test", history(2)), "another", "/v1/responses")
+	if rej != nil || !hasReminder(out) {
+		t.Fatalf("custom provider warning failed: %s %+v", out, rej)
+	}
+	_, rej = request(t, bodyFor("another/test", history(3)), "another", "/v1/responses")
+	if rej == nil || rej.Status != 400 {
+		t.Fatalf("custom provider stop threshold failed: %+v", rej)
+	}
+}
+
+func TestRoutedProviderWarnsWithoutRejectingGroup(t *testing.T) {
+	install(t, nil)
+	in := bodyFor("group/smart", history(95))
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !hasReminder(out) {
+		t.Fatalf("group route should warn only: %s %+v", out, rej)
+	}
+	out, rej = request(t, in, "another", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("another group candidate was changed: %s %+v", out, rej)
+	}
+}
+
+func TestCompactionRequestsAlwaysPass(t *testing.T) {
+	install(t, nil)
+	items := append(history(95), map[string]any{"type": "compaction_trigger"})
+	in := bodyFor("xingchiapi/test", items)
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("native compaction was intercepted: %s %+v", out, rej)
+	}
+	in = bodyFor("xingchiapi/test", history(95))
+	out, rej = request(t, in, "xingchiapi", "/v1/responses/compact")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("compaction endpoint was intercepted: %s %+v", out, rej)
+	}
+}
+
+func TestCompactedHistoryAndFreshConversationsReset(t *testing.T) {
+	install(t, nil)
+	old := history(95)
+	old = append(old, map[string]any{"type": "compaction", "encrypted_content": "opaque-summary"})
+	old = append(old, history(2)...)
+	in := bodyFor("xingchiapi/test", old)
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || hasReminder(out) {
+		t.Fatalf("pre-compaction history counted after boundary: %s %+v", out, rej)
+	}
+	// A pooled JS runtime cannot leak another chat's near-limit count.
+	_, _ = request(t, bodyFor("xingchiapi/test", history(95)), "xingchiapi", "/v1/responses")
+	in = bodyFor("xingchiapi/test", history(1))
+	out, rej = request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("another conversation leaked into fresh history: %s %+v", out, rej)
+	}
+}
+
+func TestReasoningMessagesAndParallelCallsShareOneEstimatedRound(t *testing.T) {
+	install(t, map[string]any{"providers": map[string]any{"xingchiapi": map[string]any{"warnAt": 2, "stopAt": 3}}})
+	items := []map[string]any{
+		{"type": "message", "role": "user", "content": "go"},
+		{"type": "reasoning", "id": "r1", "summary": []any{}},
+		{"type": "message", "role": "assistant", "content": "checking"},
+		{"type": "function_call", "call_id": "c1", "name": "tool", "arguments": "{}"},
+		{"type": "function_call", "call_id": "c2", "name": "tool", "arguments": "{}"},
+		{"type": "function_call_output", "call_id": "c1", "output": "ok"},
+		{"type": "function_call_output", "call_id": "c2", "output": "ok"},
+	}
+	in := bodyFor("xingchiapi/test", items)
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || hasReminder(out) {
+		t.Fatalf("one output batch was over-counted: %s %+v", out, rej)
+	}
+	items = append(items,
+		map[string]any{"type": "function_call", "call_id": "c3", "name": "tool", "arguments": "{}"},
+		map[string]any{"type": "function_call_output", "call_id": "c3", "output": "ok"})
+	out, rej = request(t, bodyFor("xingchiapi/test", items), "xingchiapi", "/v1/responses")
+	if rej != nil || !hasReminder(out) {
+		t.Fatalf("tool-only output batch was not counted: %s %+v", out, rej)
+	}
+}
+
+func TestOtherClientProtocolsUseTheirNativeHistoryAndSystemFields(t *testing.T) {
+	install(t, map[string]any{"providers": map[string]any{"another": map[string]any{"warnAt": 2, "stopAt": 3}}})
+	for _, protocol := range []string{"chat", "anthropic", "gemini"} {
+		t.Run(protocol, func(t *testing.T) {
+			var payload map[string]any
+			if protocol == "gemini" {
+				payload = map[string]any{"model": "another/test", "contents": []any{
+					map[string]any{"role": "user", "parts": []any{map[string]any{"text": "go"}}},
+					map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"name": "tool", "args": map[string]any{}}}}},
+					map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"name": "tool", "response": map[string]any{"ok": true}}}}},
+					map[string]any{"role": "model", "parts": []any{map[string]any{"text": "done"}}},
+				}}
+			} else {
+				payload = map[string]any{"model": "another/test", "messages": history(2)}
+			}
+			in, _ := json.Marshal(payload)
+			out, rej := requestAs(t, in, "another", "/v1/test", protocol)
+			if rej != nil || !hasReminder(out) {
+				t.Fatalf("%s warning failed: %s %+v", protocol, out, rej)
+			}
+			var modified map[string]json.RawMessage
+			if err := json.Unmarshal(out, &modified); err != nil {
+				t.Fatal(err)
+			}
+			field := map[string]string{"chat": "messages", "anthropic": "system", "gemini": "systemInstruction"}[protocol]
+			if !hasReminder(modified[field]) {
+				t.Fatalf("%s reminder was not in its native %s field: %s", protocol, field, out)
+			}
+		})
+	}
+}
+
+func TestChatCompactionSystemAndDeveloperInstructionsPass(t *testing.T) {
+	install(t, nil)
+	for _, role := range []string{"system", "developer"} {
+		t.Run(role, func(t *testing.T) {
+			messages := append([]map[string]any{{"role": role, "content": "You are a context summarization agent. Summarize the conversation."}}, history(95)...)
+			in, _ := json.Marshal(map[string]any{"model": "xingchiapi/test", "messages": messages})
+			out, rej := requestAs(t, in, "xingchiapi", "/v1/chat/completions", "chat")
+			if rej != nil || !bytes.Equal(in, out) {
+				t.Fatalf("chat compaction %s instruction was intercepted: %s %+v", role, out, rej)
+			}
+		})
+	}
+}
+
+func TestGeminiSystemInstructionCompactionPasses(t *testing.T) {
+	install(t, nil)
+	var contents []map[string]any
+	for i := 0; i < 95; i++ {
+		contents = append(contents,
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "continue"}}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"text": "working"}}})
+	}
+	contents = append(contents, map[string]any{"role": "user", "parts": []any{map[string]any{"text": "continue"}}})
+	in, _ := json.Marshal(map[string]any{
+		"model": "xingchiapi/test", "contents": contents,
+		"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": "You are a specialized system component responsible for distilling chat history into a structured XML <state_snapshot>."}}},
+	})
+	out, rej := requestAs(t, in, "xingchiapi", "/v1beta/models/test:streamGenerateContent", "gemini")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("Gemini compaction systemInstruction was intercepted: %s %+v", out, rej)
+	}
+}
+
+func TestMagpieDecodedCodexSummaryResetsButDoesNotDisableFutureProtection(t *testing.T) {
+	install(t, nil)
+	// codexInputAs decodes Magpie's compaction item before middleware sees it.
+	// Use Magpie's real prefix rather than inventing a plugin-only marker.
+	boundary := append(history(95), codexsummary.UserMessage(codexsummary.Prefix+"\nShort summary."))
+	continued := append(append([]map[string]any{}, boundary...), history(3)...)
+	out, rej := request(t, bodyFor("xingchiapi/test", continued), "xingchiapi", "/v1/responses")
+	if rej != nil || hasReminder(out) {
+		t.Fatalf("decoded summary did not reset the estimate to 3: %s %+v", out, rej)
+	}
+	continued = append(append([]map[string]any{}, boundary...), history(90)...)
+	_, rej = request(t, bodyFor("xingchiapi/test", continued), "xingchiapi", "/v1/responses")
+	if rej == nil || rej.Status != 400 || !strings.Contains(rej.Message, "/compact") || !strings.Contains(rej.Message, "90") {
+		t.Fatalf("decoded summary bypassed protection after 90 new groups: %+v", rej)
+	}
+}
