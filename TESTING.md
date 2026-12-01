@@ -7,7 +7,7 @@
 - Magpie source revision: `93ce0f423da24aca5db98bd3ff4bc8e3598a9dd5`; installed Magpie CLI/gateway: `0.1.5235`; macOS arm64.
 - `magpie plugin add github:cduyzh/magpie-turn-guard#v0.1.1` discovers `onRequest` and `onProvider`; arbitrary provider options save and read back with no plugin load errors.
 - A live Responses request at `stopAt: 1` returned HTTP 400 containing `[magpie-turn-guard]` and `/compact`, without forwarding to Xingchi. Default Xingchi thresholds were restored to 80/90.
-- The current Codex session compacted successfully: one `compacted` event, effective history dropped to 6 estimated turns at compaction, then normal protection was restored.
+- The current Codex session recorded one `compacted` event and continued normally; normal 80/90 protection was restored afterward.
 - `npm pack --dry-run`: runtime entry, schema, README, changelog and MIT license included; no dependencies, credentials or machine-specific paths in the package.
 
 ## Scenarios covered
