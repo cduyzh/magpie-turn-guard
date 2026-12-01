@@ -3,6 +3,7 @@ package turnguard_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,22 +164,40 @@ func TestCompactionRequestsAlwaysPass(t *testing.T) {
 	if rej != nil || !bytes.Equal(in, out) {
 		t.Fatalf("compaction endpoint was intercepted: %s %+v", out, rej)
 	}
+	for name, instruction := range map[string]string{
+		"claude-lead": "Claude Code billing header.\n\nYou are a helpful AI assistant tasked with summarizing conversations.",
+		"minis":       "You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window.",
+		"kimi":        "You are a helpful assistant that compacts conversation context.",
+		"alma-merge":  "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			items := history(95)
+			payload := map[string]any{"model": "xingchiapi/test", "input": items, "instructions": instruction}
+			in, _ := json.Marshal(payload)
+			out, rej := request(t, in, "xingchiapi", "/v1/responses")
+			if rej != nil || !bytes.Equal(in, out) {
+				t.Fatalf("compaction instruction was intercepted: %s %+v", out, rej)
+			}
+		})
+	}
 }
 
 func TestCompactedHistoryAndFreshConversationsReset(t *testing.T) {
 	install(t, nil)
-	old := history(95)
-	old = append(old, map[string]any{"type": "compaction", "encrypted_content": "opaque-summary"})
-	old = append(old, history(2)...)
-	in := bodyFor("xingchiapi/test", old)
-	out, rej := request(t, in, "xingchiapi", "/v1/responses")
-	if rej != nil || hasReminder(out) {
-		t.Fatalf("pre-compaction history counted after boundary: %s %+v", out, rej)
+	for _, kind := range []string{"compaction", "compaction_summary", "context_compaction"} {
+		old := history(95)
+		old = append(old, map[string]any{"type": kind, "encrypted_content": "opaque-summary"})
+		old = append(old, history(2)...)
+		in := bodyFor("xingchiapi/test", old)
+		out, rej := request(t, in, "xingchiapi", "/v1/responses")
+		if rej != nil || hasReminder(out) {
+			t.Fatalf("%s boundary kept pre-compaction history: %s %+v", kind, out, rej)
+		}
 	}
 	// A pooled JS runtime cannot leak another chat's near-limit count.
 	_, _ = request(t, bodyFor("xingchiapi/test", history(95)), "xingchiapi", "/v1/responses")
-	in = bodyFor("xingchiapi/test", history(1))
-	out, rej = request(t, in, "xingchiapi", "/v1/responses")
+	in := bodyFor("xingchiapi/test", history(1))
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
 	if rej != nil || !bytes.Equal(in, out) {
 		t.Fatalf("another conversation leaked into fresh history: %s %+v", out, rej)
 	}
@@ -206,6 +225,52 @@ func TestReasoningMessagesAndParallelCallsShareOneEstimatedRound(t *testing.T) {
 	out, rej = request(t, bodyFor("xingchiapi/test", items), "xingchiapi", "/v1/responses")
 	if rej != nil || !hasReminder(out) {
 		t.Fatalf("tool-only output batch was not counted: %s %+v", out, rej)
+	}
+}
+
+func TestToolSearchHistoryCountsEveryModelReply(t *testing.T) {
+	install(t, nil)
+	items := make([]map[string]any, 0, 302)
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("s%d", i)
+		items = append(items,
+			map[string]any{"type": "message", "role": "user", "content": "search"},
+			map[string]any{"type": "tool_search_call", "call_id": id, "execution": "client", "arguments": map[string]any{"query": "tool"}},
+			map[string]any{"type": "tool_search_output", "call_id": id, "tools": []any{}},
+		)
+	}
+	in := bodyFor("xingchiapi/test", items)
+	_, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej == nil || rej.Status != 400 || !strings.Contains(rej.Message, "100") {
+		t.Fatalf("tool_search history did not reach the stop threshold: %+v", rej)
+	}
+}
+
+func TestCompactionLeadsWithinMagpieWindowPass(t *testing.T) {
+	install(t, nil)
+	system := strings.Repeat("billing-header ", 120) + "You are a helpful AI assistant tasked with summarizing conversations."
+	items := history(95)
+	in, _ := json.Marshal(map[string]any{"model": "xingchiapi/test", "input": items, "instructions": system})
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("a compaction system prompt within Magpie's lead was intercepted: %s %+v", out, rej)
+	}
+
+	items = history(95)
+	items[len(items)-1]["content"] = strings.Repeat("lead ", 200) + "You are performing a CONTEXT CHECKPOINT COMPACTION."
+	in = bodyFor("xingchiapi/test", items)
+	out, rej = request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("a compaction ask within Magpie's lead was intercepted: %s %+v", out, rej)
+	}
+}
+
+func TestWarnZeroDoesNotWarnRoutedGroup(t *testing.T) {
+	install(t, map[string]any{"providers": map[string]any{"xingchiapi": map[string]any{"warnAt": 0, "stopAt": 3}}})
+	in := bodyFor("group/pool", history(95))
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("warnAt=0 still changed a routed request: %s %+v", out, rej)
 	}
 }
 

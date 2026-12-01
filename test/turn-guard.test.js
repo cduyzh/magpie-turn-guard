@@ -73,16 +73,60 @@ test("responses: parallel tool-only calls and reasoning are one reply group", ()
   assert.equal(estimateTurns(input, "responses"), 3);
 });
 
+test("real Responses tool search and local shell results keep later replies separate", () => {
+  const searched = { input: [] };
+  for (let i = 0; i < 100; i++) {
+    searched.input.push(
+      { role: "user", content: "search " + i },
+      { type: "tool_search_call", call_id: "s" + i, arguments: { query: "tool" } },
+      { type: "tool_search_output", call_id: "s" + i, tools: [] },
+    );
+  }
+  assert.equal(estimateTurns(searched, "responses"), 100);
+  const ctx = context();
+  onRequest(searched, ctx);
+  assert.equal(ctx.rejection.status, 400);
+
+  const shell = { input: [
+    { role: "user", content: "first" },
+    { type: "tool_search_call", call_id: "a" },
+    { type: "tool_search_call", call_id: "b" },
+    { type: "tool_search_output", call_id: "a" },
+    { type: "tool_search_output", call_id: "b" },
+    { role: "user", content: "second" },
+    { role: "assistant", content: "done" },
+  ] };
+  assert.equal(estimateTurns(shell, "responses"), 2);
+});
+
+test("agent messages separate reply groups", () => {
+  const input = { input: [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "one" },
+    { type: "agent_message", content: "handoff" },
+    { role: "assistant", content: "two" },
+  ] };
+  assert.equal(estimateTurns(input, "responses"), 2);
+});
+
 test("tool result blocks are boundaries, never extra replies", () => {
   for (const [protocol, input] of [
-    ["anthropic", { messages: [{ role: "assistant", content: [{ type: "tool_use" }] }, { role: "user", content: [{ type: "tool_result" }] }, { role: "assistant", content: "done" }] }],
+    ["anthropic", { messages: [
+      { role: "user", content: "work" },
+      { role: "assistant", content: [{ type: "tool_use" }] },
+      { role: "user", content: [{ type: "tool_result" }] },
+      { role: "assistant", content: "done" },
+    ] }],
     ["gemini", { contents: [{ role: "model", parts: [{ functionCall: {} }] }, { role: "user", parts: [{ functionResponse: {} }] }, { role: "model", parts: [{ text: "done" }] }] }],
     ["chat", { messages: [{ role: "assistant", tool_calls: [{}] }, { role: "tool", content: "ok" }, { role: "assistant", content: "done" }] }],
-  ]) assert.equal(estimateTurns(input, protocol), 2);
+  ]) {
+    const expected = protocol === "anthropic" ? 1 : 2;
+    assert.equal(estimateTurns(input, protocol), expected);
+  }
 });
 
 test("compaction item resets earlier history but is not a request bypass", () => {
-  for (const type of ["compaction", "compaction_summary"]) {
+  for (const type of ["compaction", "compaction_summary", "context_compaction"]) {
     const input = body(100);
     input.input.push({ type, encrypted_content: "opaque" }, ...history(3));
     assert.equal(estimateTurns(input, "responses"), 3);
@@ -127,6 +171,66 @@ test("Chat developer and Gemini systemInstruction compaction prompts pass", () =
   assert.equal(onProvider(gemini, ctx), undefined);
 });
 
+test("Magpie's full compaction prompt set and 2048-byte lead pass", () => {
+  const systems = [
+    "You are a helpful AI assistant tasked with summarizing conversations.",
+    "You are a context summarization agent.",
+    "You are a context summarization assistant.",
+    "You are a specialized system component responsible for distilling chat history into a structured XML <state_snapshot>",
+    "You are the component that summarizes a conversation when its context window is about to overflow.",
+    "You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window.",
+    "You are a helpful assistant that compacts conversation context.",
+    "You are compacting a long conversation so it can continue WITHOUT losing context.",
+    "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
+  ];
+  for (const system of systems) {
+    const input = body(95);
+    input.instructions = "Claude Code billing header.\n\n" + system;
+    assert.equal(isCompaction(input, context()), true, system);
+    const ctx = context();
+    onRequest(input, ctx);
+    assert.equal(ctx.rejection, undefined, system);
+  }
+  const asks = [
+    "Your task is to create a detailed summary of the conversation so far",
+    "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+    "You are now given a task to compact this conversation context",
+    "Merge the previous summary with the new conversation.",
+    "Here is the full conversation to compact.",
+  ];
+  for (const ask of asks) {
+    const input = body(95);
+    input.input[input.input.length - 1].content = "CRITICAL: Respond with TEXT ONLY.\n\n" + ask;
+    assert.equal(isCompaction(input, context()), true, ask);
+    const ctx = context();
+    onRequest(input, ctx);
+    assert.equal(ctx.rejection, undefined, ask);
+  }
+  const minis = body(95);
+  minis.input[minis.input.length - 1].content =
+    "Compact this conversation into a context summary:\nconversation\nEND OF CONVERSATION TO COMPACT.";
+  assert.equal(isCompaction(minis, context()), true);
+});
+
+test("quoted compaction prompt beyond Magpie's lead does not bypass protection", () => {
+  const input = body(90);
+  input.instructions = "x".repeat(2049) + "You are a context summarization agent.";
+  assert.equal(isCompaction(input, context()), false);
+  const ctx = context();
+  onRequest(input, ctx);
+  assert.equal(ctx.rejection.status, 400);
+
+  const multibyte = body(95);
+  multibyte.instructions = "你".repeat(683) + "You are a context summarization agent.";
+  assert.equal(isCompaction(multibyte, context()), false);
+  const multibyteCtx = context();
+  onRequest(multibyte, multibyteCtx);
+  assert.equal(multibyteCtx.rejection.status, 400);
+  const multibyteLead = body(95);
+  multibyteLead.instructions = "你".repeat(680) + "You are a context summarization agent.";
+  assert.equal(isCompaction(multibyteLead, context()), true);
+});
+
 test("Magpie's decoded Codex summary resets history without bypassing later protection", () => {
   const input = body(95), ctx = context();
   input.input.push({ role: "user", content: [{ type: "input_text", text: "Another language model started to solve this problem and produced a summary of its thinking process. Summary follows." }] }, ...history(3));
@@ -139,11 +243,17 @@ test("Magpie's decoded Codex summary resets history without bypassing later prot
 
 test("quoted compaction prompts and malformed metadata do not disable protection", () => {
   const input = body(90), ctx = context();
-  input.input[0].content = "You are performing a CONTEXT CHECKPOINT COMPACTION.";
-  input.input.push({ role: "user", content: "Explain the string: You are performing a CONTEXT CHECKPOINT COMPACTION." });
   input.client_metadata = { "x-codex-turn-metadata": "broken{" };
   assert.equal(isCompaction(input, ctx), false);
   onRequest(input, ctx); assert.equal(ctx.rejection.status, 400);
+
+  const quoted = body(95);
+  quoted.input[quoted.input.length - 1].content =
+    "x".repeat(2049) + "You are performing a CONTEXT CHECKPOINT COMPACTION.";
+  assert.equal(isCompaction(quoted, context()), false);
+  const quotedCtx = context();
+  onRequest(quoted, quotedCtx);
+  assert.equal(quotedCtx.rejection.status, 400);
 });
 
 test("other providers remain untouched even above 100", () => {
@@ -181,6 +291,19 @@ test("warn only, stop only, per-provider off and global off", () => {
   assert.ok(onProvider(body(100), warn));
   const stop = context("responses", { providers: { xingchiapi: { warnAt: 0, stopAt: 3 } } });
   onRequest(body(3), stop); assert.equal(stop.rejection.status, 400);
+  const group = context("responses", { providers: { xingchiapi: { warnAt: 0, stopAt: 3 } } });
+  assert.equal(onProvider(body(95, "responses", "group/pool"), group), undefined);
+});
+
+test("an Anthropic trailing assistant prefill is not a completed response", () => {
+  const input = body(89, "anthropic");
+  input.messages.push({ role: "assistant", content: "partial" });
+  assert.equal(estimateTurns(input, "anthropic"), 89);
+  const ctx = context("anthropic");
+  onRequest(input, ctx);
+  assert.equal(ctx.rejection, undefined);
+  input.messages[input.messages.length - 1].content = [{ type: "tool_use" }];
+  assert.equal(estimateTurns(input, "anthropic"), 90);
 });
 
 test("resolved routing groups warn only for actual targeted provider", () => {
@@ -208,6 +331,12 @@ test("retries, session interleaving and changed thresholds have no sticky state"
 test("invalid rules throw for Magpie's visible fail-open diagnostics", () => {
   for (const rule of [{ warnAt: -1 }, { warnAt: 2.5 }, { warnAt: "80" }, { stopAt: NaN }, { warnAt: 90, stopAt: 80 }, null]) {
     assert.throws(() => onRequest(body(100), context("responses", { providers: { xingchiapi: rule } })), /turn-guard/);
+  }
+});
+
+test("non-object providers fail with a visible configuration error", () => {
+  for (const providers of [null, [], "xingchiapi"]) {
+    assert.throws(() => onRequest(body(1), context("responses", { providers })), /providers must be an object/);
   }
 });
 

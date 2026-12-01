@@ -6,10 +6,10 @@
 
 ## 安装
 
-需要支持 `magpie.middleware`、`onRequest`、`onProvider` 的 Magpie。已在 Magpie **0.1.5181** 对应本地源码引擎上测试。
+需要支持 `magpie.middleware`、`onRequest`、`onProvider` 的 Magpie。已在 Magpie **0.1.5235** 对应本地源码引擎上测试。
 
 ```sh
-magpie plugin add github:cduyzh/magpie-turn-guard#v0.1.0
+magpie plugin add github:cduyzh/magpie-turn-guard#v0.1.1
 ```
 
 默认规则由代码提供，安装后无需填写选项。使用 GitHub 默认分支可接收后续更新：
@@ -86,7 +86,9 @@ magpie plugin rm magpie-turn-guard
 
 - 支持 Responses、Chat Completions、Anthropic Messages、Gemini 请求历史。
 - 用户消息或工具结果分隔回复组；连续的 assistant/model 消息、reasoning 和并行工具调用按一组估算。工具结果不会额外计数；纯工具调用的回复也能计入。
-- `compaction` / `compaction_summary` 项，以及 Magpie 还原后的 Codex 标准摘要前缀，是计数重置边界，不是“当前正在压缩”的旁路条件。后续再次达到阈值，保护仍生效。
+- `compaction` / `compaction_summary` / `context_compaction` 项，以及 Magpie 还原后的 Codex 标准摘要前缀，是计数重置边界，不是“当前正在压缩”的旁路条件。后续再次达到阈值，保护仍生效。
+- 压缩请求识别与 Magpie 当前规则对齐：包含 Claude Code、OpenCode、Pi、Gemini CLI、Qwen Code、Minis、Kimi Code、Alma 的提示，并允许提示位于开头 2048 个 UTF-8 字节以内。
+- Responses 的 `tool_search_call` / `tool_search_output` 等真实工具项会计入回复组；相邻工具调用批次、用户消息和工具结果按 Magpie 的历史边界处理。
 - **可能少计**：两次模型响应如果在历史中连续相邻、没有用户或工具结果分隔，会合并；单独的 reasoning 不算一组。供应商若按服务端累计、请求数或其他口径计数，本插件无法等价复现。
 - 只能看到本次历史。完整历史未提供或增量历史无法还原时，估算可能偏低。Magpie 一般在 middleware 前还原 `previous_response_id`，但本插件不声称所有客户端均支持这一点。
 - 无会话全局变量、无后台计数文件；重试不累加，不会把不同聊天的计数相加。

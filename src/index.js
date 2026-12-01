@@ -7,10 +7,12 @@ const record = value => value !== null && typeof value === "object" && !Array.is
 function config(options) {
   const value = record(options) ? options : {};
   if (value.enabled === false) return null;
+  const providers = own(value, "providers") ? value.providers : DEFAULT_PROVIDERS;
+  if (!record(providers)) throw new Error("turn-guard: providers must be an object");
   return {
     language: value.language === "en" ? "en" : "zh-CN",
     // An explicit providers object replaces the defaults, including {}.
-    providers: own(value, "providers") ? value.providers : DEFAULT_PROVIDERS,
+    providers,
   };
 }
 
@@ -46,28 +48,79 @@ function textOf(content) {
   return text;
 }
 
+function utf8Length(text) {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
 function itemsOf(body, protocol) {
   if (protocol === "responses") return Array.isArray(body.input) ? body.input : [];
   if (protocol === "gemini") return Array.isArray(body.contents) ? body.contents : [];
   return Array.isArray(body.messages) ? body.messages : [];
 }
 
+const COMPACT_LEAD = 2048;
 const COMPACT_SYSTEMS = [
   "You are a helpful AI assistant tasked with summarizing conversations.",
   "You are a context summarization agent.",
   "You are a context summarization assistant.",
   "You are a specialized system component responsible for distilling chat history into a structured XML <state_snapshot>",
   "You are the component that summarizes a conversation when its context window is about to overflow.",
+  "You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window.",
+  "You are a helpful assistant that compacts conversation context.",
+  "You are compacting a long conversation so it can continue WITHOUT losing context.",
+  "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
 ];
 const COMPACT_ASKS = [
-  "You are performing a CONTEXT CHECKPOINT COMPACTION.",
-  "Your task is to create a detailed summary of the conversation so far",
-  "You are now given a task to compact this conversation context",
+  { ask: "Your task is to create a detailed summary of the conversation so far" },
+  { ask: "You are performing a CONTEXT CHECKPOINT COMPACTION." },
+  { ask: "You are now given a task to compact this conversation context" },
+  { ask: "END OF CONVERSATION TO COMPACT.", opens: "Compact this conversation into a context summary:" },
+  { ask: "Merge the previous summary with the new conversation." },
+  { ask: "Here is the full conversation to compact." },
 ];
 
-function startsWithAny(text, prefixes) {
-  const start = text.trimStart();
-  for (const prefix of prefixes) if (start.indexOf(prefix) === 0) return true;
+function leads(text, prefix) {
+  const at = text.indexOf(prefix);
+  return at >= 0 && utf8Length(text.slice(0, at)) <= COMPACT_LEAD;
+}
+
+function leadsAny(text, prefixes) {
+  for (const prefix of prefixes) if (leads(text, prefix)) return true;
+  return false;
+}
+
+function compactionAsk(text) {
+  for (const rule of COMPACT_ASKS) {
+    if (rule.opens) {
+      if (text.trim().indexOf(rule.opens) === 0 && text.indexOf(rule.ask) !== -1) return true;
+    } else if (leads(text, rule.ask)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function contentAsksCompaction(content) {
+  if (typeof content === "string") return compactionAsk(content);
+  if (!Array.isArray(content)) return false;
+  for (const part of content) {
+    if (record(part) && typeof part.text === "string" && compactionAsk(part.text)) return true;
+  }
   return false;
 }
 
@@ -82,22 +135,72 @@ export function isCompaction(body, ctx) {
     try { meta = JSON.parse(meta); } catch { meta = null; }
   }
   if (record(meta) && record(meta.compaction)) return true;
-  if (startsWithAny(textOf(body.instructions) || textOf(body.system), COMPACT_SYSTEMS)) return true;
-  if (record(body.systemInstruction) && startsWithAny(textOf(body.systemInstruction.parts), COMPACT_SYSTEMS)) return true;
+  if (leadsAny(textOf(body.instructions) || textOf(body.system), COMPACT_SYSTEMS)) return true;
+  if (record(body.systemInstruction) && leadsAny(textOf(body.systemInstruction.parts), COMPACT_SYSTEMS)) return true;
   for (const item of items) {
-    if (record(item) && (item.role === "system" || item.role === "developer") && startsWithAny(textOf(item.content), COMPACT_SYSTEMS)) return true;
+    if (record(item) && (item.role === "system" || item.role === "developer") &&
+        leadsAny(textOf(item.content || item.parts), COMPACT_SYSTEMS)) return true;
   }
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (!record(item)) continue;
-    if (item.role === "user") return startsWithAny(textOf(item.content || item.parts), COMPACT_ASKS);
+    if (item.role === "user") return contentAsksCompaction(item.content || item.parts);
   }
   return false;
 }
 
-const OUTPUTS = ["function_call_output", "custom_tool_call_output", "computer_call_output", "tool_result"];
-const CALLS = ["function_call", "custom_tool_call", "computer_call", "web_search_call", "file_search_call", "code_interpreter_call", "image_generation_call", "local_shell_call", "shell_call", "apply_patch_call", "mcp_call"];
+const OUTPUTS = [
+  "function_call_output",
+  "custom_tool_call_output",
+  "computer_call_output",
+  "local_shell_call_output",
+  "shell_call_output",
+  "apply_patch_call_output",
+  "tool_search_output",
+  "mcp_approval_response",
+  "tool_result",
+];
+const CALLS = [
+  "function_call",
+  "custom_tool_call",
+  "computer_call",
+  "web_search_call",
+  "file_search_call",
+  "code_interpreter_call",
+  "image_generation_call",
+  "local_shell_call",
+  "shell_call",
+  "apply_patch_call",
+  "mcp_call",
+  "mcp_approval_request",
+  "tool_search_call",
+];
+const AGENT_MESSAGES = ["agent_message"];
+const COMPACTION_ITEMS = ["compaction", "compaction_summary", "context_compaction"];
 const SUMMARY_PREFIX = "Another language model started to solve this problem and produced a summary of its thinking process.";
+
+function isTextPrefill(item) {
+  if (item.type === "message" || item.type === undefined) {
+    if (item.role !== "assistant" && item.role !== "model") return false;
+    const parts = Array.isArray(item.content) ? item.content : (Array.isArray(item.parts) ? item.parts : []);
+    for (const part of parts) {
+      if (record(part) && (part.type === "tool_use" || part.type === "tool_call" ||
+          own(part, "functionCall") || own(part, "toolUse"))) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function endsWithTextPrefill(items, protocol) {
+  if (protocol !== "anthropic") return false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!record(item) || item.type === "reasoning") continue;
+    return isTextPrefill(item);
+  }
+  return false;
+}
 
 // Estimate assistant response groups, not raw assistant items. Multiple
 // reasoning/message/parallel-call items in one response count only once.
@@ -108,7 +211,7 @@ export function estimateTurns(body, protocol) {
   let inAssistant = false;
   for (const item of items) {
     if (!record(item)) continue;
-    if (item.type === "compaction" || item.type === "compaction_summary" ||
+    if (COMPACTION_ITEMS.indexOf(item.type) !== -1 ||
         (protocol === "responses" && item.role === "user" && textOf(item.content).indexOf(SUMMARY_PREFIX) === 0)) {
       count = 0;
       inAssistant = false;
@@ -116,11 +219,12 @@ export function estimateTurns(body, protocol) {
     }
     if (item.type === "reasoning") continue;
     const parts = Array.isArray(item.content) ? item.content : (Array.isArray(item.parts) ? item.parts : []);
-    let toolResult = OUTPUTS.indexOf(item.type) !== -1 || item.role === "tool" || item.role === "function";
+    const resultType = OUTPUTS.indexOf(item.type) !== -1;
+    let toolResult = resultType || item.role === "tool" || item.role === "function";
     for (const part of parts) {
       if (record(part) && (part.type === "tool_result" || own(part, "functionResponse"))) toolResult = true;
     }
-    if (toolResult || item.role === "user") {
+    if (toolResult || item.role === "user" || AGENT_MESSAGES.indexOf(item.type) !== -1) {
       inAssistant = false;
       continue;
     }
@@ -129,19 +233,19 @@ export function estimateTurns(body, protocol) {
       inAssistant = true;
     }
   }
-  return count;
+  return count && endsWithTextPrefill(items, protocol) ? count - 1 : count;
 }
 
 function message(provider, count, rule, english, stop) {
   if (english) {
     return MARKER + " " + provider + ": estimated " + count + " assistant response groups in the current history" +
-      (stop ? " (stopAt=" + rule.stopAt + "). Request paused before sending to the provider. " : " (warning threshold=" + (rule.warnAt || rule.stopAt) + "). ") +
+      (stop ? " (stopAt=" + rule.stopAt + "). Request paused before sending to the provider. " : " (warning threshold=" + rule.warnAt + "). ") +
       "The provider may count turns differently. " +
       (stop ? "In Codex, run /compact, then continue; other clients should compact or start a new chat. Compaction requests remain allowed." :
         "Tell the user soon to run /compact in Codex (or compact/start a new chat in their client). Finish at a safe checkpoint and avoid starting a long tool loop. Do not claim compaction has already happened.");
   }
   return MARKER + " " + provider + "：当前历史估算已有 " + count + " 组模型回复" +
-    (stop ? "（暂停阈值 " + rule.stopAt + "）。请求已在发送至供应商前暂停。" : "（提醒阈值 " + (rule.warnAt || rule.stopAt) + "）。") +
+    (stop ? "（暂停阈值 " + rule.stopAt + "）。请求已在发送至供应商前暂停。" : "（提醒阈值 " + rule.warnAt + "）。") +
     "此估算不等于供应商的精确轮数。" +
     (stop ? "请在 Codex 输入 /compact 压缩后继续；其他客户端请压缩或新建会话。压缩请求仍会放行。" :
       "请尽快明确提醒用户在 Codex 输入 /compact；其他客户端请压缩或新建会话。完成当前安全收尾，避免启动长串工具调用；不要声称已完成压缩。");
@@ -173,7 +277,7 @@ export function onProvider(body, ctx) {
   const rule = ruleFor(settings, ctx.provider.id);
   if (!rule || isCompaction(body, ctx)) return;
   const count = estimateTurns(body, ctx.protocol);
-  const threshold = rule.warnAt || rule.stopAt;
+  const threshold = rule.warnAt;
   if (!threshold || count < threshold) return;
   const warning = message(ctx.provider.id, count, rule, settings.language === "en", false);
   if (ctx.protocol === "responses") {
