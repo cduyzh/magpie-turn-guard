@@ -6,6 +6,7 @@
 - Real Magpie middleware integration: **11 top-level tests with 5 subtests passed**, 0 load errors and 0 hook failures. This executes `middleware.Begin`, `Run.Request`, `Run.Tried` and the actual MoeJS runtime, not a Node substitute.
 - Magpie source revision: `93ce0f423da24aca5db98bd3ff4bc8e3598a9dd5`; MoeJS `v0.1.0-alpha.11`; Go 1.27.1 on macOS arm64.
 - Installed Magpie 0.1.5181 CLI: package installation, `onRequest` / `onProvider` discovery, arbitrary provider options save and JSON read-back succeeded in isolated HOME/XDG directories; no plugin load errors.
+- Running Magpie 0.1.5181 gateway: a minimal Responses request with one estimated assistant response group and a temporary `stopAt: 1` returned HTTP 400 containing `[magpie-turn-guard]` and `/compact`; the provider was not called. The normal protective thresholds were restored immediately afterward.
 - `npm pack --dry-run`: runtime entry, schema, README, changelog and MIT license included; no dependencies, credentials or machine-specific paths in the package.
 
 ## Scenarios covered
