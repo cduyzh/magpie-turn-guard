@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-12-01
+
+- Add an editable shield-and-turn icon and its 256×256 PNG export.
+- Declare the versioned HTTPS icon through `magpie.icon` for Discover and Installed.
+- Include icon assets in the npm package and document discovery versus community review.
+- Keep middleware behavior and default Xingchi thresholds unchanged.
+
 ## 0.1.1 — 2026-12-01
 
 - Count real Responses `tool_search_call`/`tool_search_output` turns and separate consecutive tool runs.

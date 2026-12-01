@@ -1,5 +1,7 @@
 # Magpie Turn Guard
 
+<img src="assets/icon.png" width="96" height="96" alt="Turn Guard：回合环、护盾与琥珀色检查点" />
+
 按供应商配置会话轮数预警与压缩检查点的 **Magpie gateway middleware 插件**。默认仅作用于星驰 `xingchiapi`：历史估算到 **80 组模型回复时提醒，90 组时暂停普通请求**，提示在 Codex 输入 `/compact`。
 
 **这里统计的是当前请求历史中的模型回复组，不是供应商内部的精确计数。** 它不能保证一定避开上游的 100 轮限制，也不会自动替你执行 `/compact`。第一版已做合成历史与真实 Magpie JavaScript 引擎测试；尚未跑到星驰真实服务的 100 轮上限做计数校准。
@@ -9,7 +11,7 @@
 需要支持 `magpie.middleware`、`onRequest`、`onProvider` 的 Magpie。已在 Magpie **0.1.5235** 对应本地源码引擎上测试。
 
 ```sh
-magpie plugin add github:cduyzh/magpie-turn-guard#v0.1.1
+magpie plugin add github:cduyzh/magpie-turn-guard#v0.1.2
 ```
 
 默认规则由代码提供，安装后无需填写选项。使用 GitHub 默认分支可接收后续更新：
@@ -97,6 +99,14 @@ magpie plugin rm magpie-turn-guard
 ## 隐私与依赖
 
 运行时无第三方 JavaScript 依赖，不联网、不读写文件、不存储提示词、不读取或记录 API key。插件只在 Magpie 传入的请求对象中扫描历史结构、加入提醒或拒绝请求。提醒文字会随请求发给对应模型供应商。中间件由 Magpie 的 Go 内嵌 MoeJS 执行，不使用 Node/Bun API。
+
+## 图标与收录
+
+图标用薄荷色护盾表示保护、白色回合环表示历史压缩后继续、琥珀色圆点表示提前检查点，不使用文字以适配 Magpie 的 18–25 px 展示尺寸。可编辑源文件为 [assets/icon.svg](assets/icon.svg)，市场图标为 256×256 的 [assets/icon.png](assets/icon.png)。
+
+按 [Magpie 插件文档](https://usemagpie.ai/docs/zh/plugins)，在 `package.json` 的 `magpie.icon` 中声明固定版本的 HTTPS 图片地址。支持 SVG、PNG 等，文件需小于 1 MB；不能填写相对文件路径。图标会显示在 Discover 和 Installed，Magpie 负责下载缓存。`assets/` 同时包含于 npm 包。
+
+GitHub 的 `magpie-plugin` topic 可让第三方插件出现在 Discover 的「未审核」区域；这不等于社区审核通过。社区列表申请见 [magpie-community/plugins#1775](https://github.com/magpie-community/plugins/pull/1775)，正式收录以该 PR 合并且官方列表更新为准。
 
 ## 开发与测试
 

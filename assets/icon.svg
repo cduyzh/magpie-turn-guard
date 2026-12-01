@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <title>Magpie Turn Guard</title>
+  <desc>A mint shield with a returning white arrow and an amber checkpoint.</desc>
+  <defs>
+    <linearGradient id="background" x1="72" y1="32" x2="448" y2="512" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17313B"/>
+      <stop offset="1" stop-color="#0D1725"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="128" y1="96" x2="384" y2="416" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8FF5CD"/>
+      <stop offset="1" stop-color="#29BEB1"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#background)"/>
+  <path d="M256 64 408 122V238C408 335 344 410 256 452 168 410 104 335 104 238V122L256 64Z" fill="url(#shield)"/>
+  <path d="M256 100 376 146V238C376 315 327 378 256 416 185 378 136 315 136 238V146L256 100Z" fill="#14333B"/>
+  <path d="M320 243A70 70 0 1 1 279 180" stroke="#F1FFF9" stroke-width="30" stroke-linecap="round"/>
+  <path d="m320 157-4 62-52-34 56-28Z" fill="#F1FFF9" stroke="#F1FFF9" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="340" cy="330" r="39" fill="#14333B"/>
+  <circle cx="340" cy="330" r="26" fill="#FFBE63"/>
+</svg>

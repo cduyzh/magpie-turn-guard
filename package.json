@@ -1,6 +1,6 @@
 {
   "name": "magpie-turn-guard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Provider-specific conversation turn warnings and compaction checkpoints for Magpie.",
   "type": "module",
   "license": "MIT",
@@ -8,7 +8,7 @@
   "repository": { "type": "git", "url": "https://github.com/cduyzh/magpie-turn-guard.git" },
   "bugs": { "url": "https://github.com/cduyzh/magpie-turn-guard/issues" },
   "keywords": ["magpie-plugin", "magpie", "middleware", "compaction", "codex"],
-  "files": ["src", "options.schema.json", "README.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["src", "assets", "options.schema.json", "README.md", "LICENSE", "CHANGELOG.md"],
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "node --check src/index.js && node --test test/*.test.js",
@@ -16,6 +16,7 @@
   },
   "engines": { "node": ">=22" },
   "magpie": {
+    "icon": "https://raw.githubusercontent.com/cduyzh/magpie-turn-guard/v0.1.2/assets/icon.png",
     "middleware": "./src/index.js",
     "options": {
       "enabled": true,
