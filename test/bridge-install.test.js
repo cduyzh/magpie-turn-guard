@@ -66,7 +66,16 @@ for (const kind of ['unrelated JSON', 'malformed JSON', 'symlink']) {
   });
 }
 
+function captureLauncherMessages(t) {
+  const messages = [];
+  // Node 22 can misread non-ASCII stdout as test-runner frames (nodejs/node#65934).
+  // Capture the launcher's messages for assertions instead of writing to that pipe.
+  t.mock.method(console, 'log', message => messages.push(message));
+  return messages;
+}
+
 async function launcherFixture(t) {
+  const messages = captureLauncherMessages(t);
   const temp = await mkdtemp(path.join(tmpdir(), 'turn-guard-launch-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const configDir = path.join(temp, 'magpie');
@@ -91,7 +100,7 @@ async function launcherFixture(t) {
     }
     return { status: command === '/usr/bin/pgrep' ? 1 : command === '/usr/bin/open' ? openStatus : 0 };
   };
-  return { manifest, original, list, calls, save, run,
+  return { manifest, original, list, calls, save, run, messages,
     backup: () => readFile(path.join(temp, 'options-before-auto-compact.json'), 'utf8'),
     setOpenStatus: value => { openStatus = value; },
   };
@@ -111,6 +120,13 @@ test('a saved backup permits enabling again after restore without replacing the 
   assert.deepEqual(h.list.plugins[0].options, applied);
   assert.equal(await h.backup(), backup);
   assert.deepEqual(h.list.plugins[1], { spec: 'untouched', options: { preserve: true } });
+  assert.deepEqual(h.messages, [
+    '已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。',
+    '已恢复启用自动压缩前的插件选项。下次可从正常 Codex 图标启动。',
+    '插件选项已是启用前的设置，无需再次恢复。',
+    '已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。',
+    '已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。',
+  ]);
 });
 
 test('a failed app launch rolls options back and permits a later retry with the same backup', async t => {
@@ -118,11 +134,13 @@ test('a failed app launch rolls options back and permits a later retry with the 
   h.setOpenStatus(1);
   await assert.rejects(launchBridge(h.manifest, { platform: 'darwin', run: h.run }), /previous plugin options were restored/);
   assert.deepEqual(h.list.plugins[0].options, h.original);
+  assert.deepEqual(h.messages, []);
   const backup = await h.backup();
   h.setOpenStatus(0);
   await launchBridge(h.manifest, { platform: 'darwin', run: h.run });
   assert.equal(h.list.plugins[0].options.providers.xingchiapi.compactAt, 80);
   assert.equal(await h.backup(), backup);
+  assert.deepEqual(h.messages, ['已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。']);
 });
 
 test('a saved backup never permits enabling or restoring over newer user options', async t => {
@@ -137,6 +155,7 @@ test('a saved backup never permits enabling or restoring over newer user options
   assert.deepEqual(h.list.plugins[0].options, updated);
   assert.equal(await h.backup(), backup);
   assert.equal(h.calls.some(([command]) => command === '/test/magpie' || command === '/usr/bin/open'), false);
+  assert.deepEqual(h.messages, ['已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。']);
 });
 
 test('desktop launcher refuses to interrupt a running app before changing any options', async () => {
@@ -150,7 +169,8 @@ test('desktop launcher refuses to interrupt a running app before changing any op
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
 
-test('desktop launcher backs up and restores only Turn Guard options', async () => {
+test('desktop launcher backs up and restores only Turn Guard options', async t => {
+  const messages = captureLauncherMessages(t);
   const temp = await mkdtemp(path.join(tmpdir(), 'turn-guard-launch-'));
   try {
     const configDir = path.join(temp, 'magpie'), sourceDir = path.join(configDir, 'plugins/node_modules/magpie-turn-guard/src');
@@ -174,5 +194,9 @@ test('desktop launcher backs up and restores only Turn Guard options', async () 
     await launchBridge(manifest, { platform: 'darwin', run, restore: true });
     assert.deepEqual(JSON.parse(calls.at(-1)[1][3]), original);
     assert.ok(!calls.some(([command]) => command === '/usr/bin/open'));
+    assert.deepEqual(messages, [
+      '已使用自动压缩桥启动 Codex。仅星驰启用 compactAt，其他供应商选项保留。',
+      '已恢复启用自动压缩前的插件选项。下次可从正常 Codex 图标启动。',
+    ]);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
