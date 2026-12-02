@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -95,6 +96,124 @@ func bodyFor(model string, items []map[string]any) []byte {
 }
 
 func hasReminder(b []byte) bool { return bytes.Contains(b, []byte("/compact")) }
+
+// Reflection keeps the same harness buildable on released hosts that do not
+// yet expose the experimental compaction decision.
+func hostCompaction() bool {
+	f, ok := reflect.TypeOf(gwmw.Reject{}).FieldByName("Compaction")
+	return ok && f.Type.Kind() == reflect.Bool
+}
+
+func compactionDecision(rej *middleware.Reject) bool {
+	if rej == nil || !hostCompaction() {
+		return false
+	}
+	return reflect.ValueOf(*rej).FieldByName("Compaction").Bool()
+}
+
+func automaticOptions() map[string]any {
+	return map[string]any{"providers": map[string]any{"xingchiapi": map[string]any{"warnAt": 80, "compactAt": 80, "stopAt": 90}}}
+}
+
+func TestAutomaticCompactionHostCompatibility(t *testing.T) {
+	install(t, automaticOptions())
+	in := bodyFor("xingchiapi/test", history(80))
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if hostCompaction() {
+		if !compactionDecision(rej) || !bytes.Equal(in, out) {
+			t.Fatalf("host did not receive a compaction decision with intact history: equal=%v reject=%+v", bytes.Equal(in, out), rej)
+		}
+	} else if rej != nil || !hasReminder(out) {
+		t.Fatalf("older host did not retain its ordinary warning: %s %+v", out, rej)
+	}
+	_, rej = request(t, bodyFor("xingchiapi/test", history(90)), "xingchiapi", "/v1/responses")
+	if rej == nil || rej.Status != 400 || compactionDecision(rej) {
+		t.Fatalf("stopAt must pause before requesting another compaction: %+v", rej)
+	}
+}
+
+func TestExplicitStdioBridgeRequestsCompactionOnExistingHosts(t *testing.T) {
+	options := automaticOptions()
+	options["compactionBridge"] = "codex-stdio-v1"
+	install(t, options)
+	in := bodyFor("xingchiapi/test", history(80))
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if !bytes.Equal(in, out) || rej == nil {
+		t.Fatalf("bridge did not pause with intact history: equal=%v reject=%+v", bytes.Equal(in, out), rej)
+	}
+	if !compactionDecision(rej) {
+		const prefix = "[magpie-turn-guard:compact:v1] "
+		if rej.Status != 400 || !strings.HasPrefix(rej.Message, prefix) {
+			t.Fatalf("missing exact structured bridge decision: %+v", rej)
+		}
+		var decision struct {
+			Provider  string `json:"provider"`
+			Count     int    `json:"count"`
+			CompactAt int    `json:"compactAt"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(rej.Message, prefix)), &decision); err != nil {
+			t.Fatal(err)
+		}
+		if decision.Provider != "xingchiapi" || decision.Count != 80 || decision.CompactAt != 80 || decision.Reason == "" {
+			t.Fatalf("bridge decision did not match the request: %+v", decision)
+		}
+	}
+	_, rej = request(t, bodyFor("xingchiapi/test", history(90)), "xingchiapi", "/v1/responses")
+	if rej == nil || rej.Status != 400 || strings.HasPrefix(rej.Message, "[magpie-turn-guard:compact:v1]") || compactionDecision(rej) {
+		t.Fatalf("bridge mode overrode the hard stop: %+v", rej)
+	}
+	items := append(history(100), map[string]any{"type": "compaction_trigger"})
+	in = bodyFor("xingchiapi/test", items)
+	out, rej = request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("bridge mode blocked compaction: equal=%v reject=%+v", bytes.Equal(in, out), rej)
+	}
+}
+
+func TestAutomaticCompactionBoundariesAndProviderIsolation(t *testing.T) {
+	if !hostCompaction() {
+		t.Skip("host has no experimental compaction capability; compatibility covered separately")
+	}
+	install(t, automaticOptions())
+	for _, n := range []int{0, 79, 80, 89} {
+		in := bodyFor("xingchiapi/test", history(n))
+		out, rej := request(t, in, "xingchiapi", "/v1/responses")
+		if n >= 80 {
+			if !compactionDecision(rej) || !bytes.Equal(in, out) {
+				t.Fatalf("at %d: missing compaction or history changed: equal=%v reject=%+v", n, bytes.Equal(in, out), rej)
+			}
+		} else if rej != nil || !bytes.Equal(in, out) {
+			t.Fatalf("at %d: below-threshold request changed: equal=%v reject=%+v", n, bytes.Equal(in, out), rej)
+		}
+	}
+	for _, model := range []string{"another/test", "group/smart"} {
+		in := bodyFor(model, history(85))
+		out, rej := request(t, in, "another", "/v1/responses")
+		if rej != nil || !bytes.Equal(in, out) {
+			t.Fatalf("automatic compaction affected %s: equal=%v reject=%+v", model, bytes.Equal(in, out), rej)
+		}
+	}
+}
+
+func TestAutomaticCompactionPassesSummaryAndResets(t *testing.T) {
+	install(t, automaticOptions())
+	for _, kind := range []string{"compaction", "compaction_summary", "context_compaction"} {
+		items := append(history(100), map[string]any{"type": kind, "encrypted_content": "summary"})
+		items = append(items, history(2)...)
+		in := bodyFor("xingchiapi/test", items)
+		out, rej := request(t, in, "xingchiapi", "/v1/responses")
+		if rej != nil || !bytes.Equal(in, out) {
+			t.Fatalf("%s did not reset the automatic threshold: equal=%v reject=%+v", kind, bytes.Equal(in, out), rej)
+		}
+	}
+	items := append(history(100), map[string]any{"type": "compaction_trigger"})
+	in := bodyFor("xingchiapi/test", items)
+	out, rej := request(t, in, "xingchiapi", "/v1/responses")
+	if rej != nil || !bytes.Equal(in, out) {
+		t.Fatalf("automatic threshold blocked compaction: equal=%v reject=%+v", bytes.Equal(in, out), rej)
+	}
+}
 
 func TestDefaultWarnAndStopBoundaries(t *testing.T) {
 	install(t, nil)

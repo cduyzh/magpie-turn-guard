@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 — 2026-12-02
+
+- Add opt-in, per-provider `compactAt` (default `0`) and `compactionBridge: "codex-stdio-v1"` for Codex automatic compaction.
+- Add a dependency-free app-server stdio bridge. It consumes only the plugin's structured HTTP 400 decision, calls the official `thread/compact/start`, then resumes with `turn/start` and an empty input.
+- Use existing Magpie middleware APIs; no custom Magpie binary, token-usage manipulation, or conversation rewriting is needed.
+- Prepare macOS CLI/app launchers with explicit activation, saved options, and restoration; never interrupt an already running desktop.
+- Keep existing defaults, older hosts and unsupported clients on the existing warning/pause behavior; a hard stop always takes priority.
+- Leave compaction requests untouched and reset estimates at existing summary boundaries.
+- Add Node, real-Magpie-engine and opt-in real-Codex-engine integration coverage. See TESTING.md for the verification scope, results and desktop/live-provider limitations.
+
 ## 0.1.2 — 2026-12-01
 
 - Add an editable shield-and-turn icon and its 256×256 PNG export.

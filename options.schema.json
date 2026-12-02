@@ -6,6 +6,7 @@
   "properties": {
     "enabled": { "type": "boolean", "default": true },
     "language": { "enum": ["zh-CN", "en"], "default": "zh-CN" },
+    "compactionBridge": { "enum": [false, "codex-stdio-v1"], "default": false, "description": "Explicit opt-in to the matching local Codex stdio bridge. Enable only when that bridge starts the Codex app-server; without it, the structured HTTP 400 pauses the turn." },
     "providers": {
       "type": "object",
       "description": "Provider IDs, not display names. An explicit object replaces the default xingchiapi rule; {} disables all providers.",
@@ -17,6 +18,7 @@
             "additionalProperties": false,
             "properties": {
               "warnAt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 80 },
+              "compactAt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 0, "description": "Opt-in estimated response-group threshold for Codex automatic compaction. Requires the matching explicit compactionBridge, or a host exposing ctx.requestCompaction; direct provider models and streaming Responses requests only. 0 disables it. When stopAt is enabled, compactAt must be less than stopAt." },
               "stopAt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 0 }
             }
           }

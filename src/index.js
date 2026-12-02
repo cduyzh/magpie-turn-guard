@@ -9,8 +9,12 @@ function config(options) {
   if (value.enabled === false) return null;
   const providers = own(value, "providers") ? value.providers : DEFAULT_PROVIDERS;
   if (!record(providers)) throw new Error("turn-guard: providers must be an object");
+  if (own(value, "compactionBridge") && value.compactionBridge !== false && value.compactionBridge !== "codex-stdio-v1") {
+    throw new Error("turn-guard: compactionBridge must be false or codex-stdio-v1");
+  }
   return {
     language: value.language === "en" ? "en" : "zh-CN",
+    compactionBridge: value.compactionBridge === "codex-stdio-v1",
     // An explicit providers object replaces the defaults, including {}.
     providers,
   };
@@ -23,11 +27,13 @@ function ruleFor(settings, provider) {
   if (!record(rule)) throw new Error("turn-guard: provider rule must be an object or false");
   const warnAt = own(rule, "warnAt") ? rule.warnAt : 80;
   const stopAt = own(rule, "stopAt") ? rule.stopAt : 0;
-  for (const n of [warnAt, stopAt]) {
+  const compactAt = own(rule, "compactAt") ? rule.compactAt : 0;
+  for (const n of [warnAt, stopAt, compactAt]) {
     if (!Number.isSafeInteger(n) || n < 0) throw new Error("turn-guard: thresholds must be non-negative safe integers");
   }
   if (warnAt && stopAt && stopAt < warnAt) throw new Error("turn-guard: stopAt must be at least warnAt");
-  return { warnAt, stopAt };
+  if (compactAt && stopAt && stopAt <= compactAt) throw new Error("turn-guard: stopAt must be greater than compactAt");
+  return { warnAt, stopAt, compactAt };
 }
 
 function explicitProvider(model) {
@@ -255,6 +261,17 @@ function supported(protocol) {
   return protocol === "responses" || protocol === "chat" || protocol === "anthropic" || protocol === "gemini";
 }
 
+function compactionMessage(provider, count, rule, english) {
+  if (english) {
+    return MARKER + " " + provider + ": estimated " + count + " assistant response groups (compactAt=" +
+      rule.compactAt + "). Requesting Codex context compaction before sending this ordinary request to the provider. " +
+      "The provider may count turns differently. This does not mean compaction has completed.";
+  }
+  return MARKER + " " + provider + "：当前历史估算已有 " + count + " 组模型回复（自动压缩阈值 " +
+    rule.compactAt + "）。请求 Codex 在发送本次普通请求前压缩上下文。" +
+    "此估算不等于供应商的精确轮数，也不表示压缩已经完成。";
+}
+
 // Hard checkpoints can only be decided before routing. No guessing a group.
 export function onRequest(body, ctx) {
   if (!record(body) || !supported(ctx.protocol)) return;
@@ -262,11 +279,27 @@ export function onRequest(body, ctx) {
   if (!settings) return;
   const provider = explicitProvider(body.model || ctx.model);
   const rule = ruleFor(settings, provider);
-  if (!rule || !rule.stopAt || isCompaction(body, ctx)) return;
+  if (!rule || (!rule.stopAt && !rule.compactAt) || isCompaction(body, ctx)) return;
   // Cannot safely measure an unresolved incremental request.
   if (body.previous_response_id && itemsOf(body, ctx.protocol).length === 0) return;
   const count = estimateTurns(body, ctx.protocol);
-  if (count >= rule.stopAt) ctx.reject(400, message(provider, count, rule, settings.language === "en", true));
+  if (rule.stopAt && count >= rule.stopAt) {
+    ctx.reject(400, message(provider, count, rule, settings.language === "en", true));
+    return;
+  }
+  // Only the host can compact the client's local history. Older hosts and
+  // other clients keep the existing warning/pause behavior.
+  if (rule.compactAt && count >= rule.compactAt && ctx.protocol === "responses" &&
+      ctx.agent === "codex" && ctx.stream === true) {
+    const reason = compactionMessage(provider, count, rule, settings.language === "en");
+    if (typeof ctx.requestCompaction === "function") {
+      ctx.requestCompaction(reason);
+    } else if (settings.compactionBridge) {
+      // The explicitly installed stdio bridge recognizes this structured
+      // decision in the real HTTP response, then asks Codex's app-server API.
+      ctx.reject(400, "[magpie-turn-guard:compact:v1] " + JSON.stringify({ provider, count, compactAt: rule.compactAt, reason }));
+    }
+  }
 }
 
 // Resolved provider scoping also works with routing groups and later tries.

@@ -1,4 +1,52 @@
-# v0.1.1 verification — 2026-12-01
+# 验证记录
+
+## v0.2.0 — 2026-12-02
+
+验证环境：macOS arm64，Node.js 24.18.0，Codex CLI **0.171.0-alpha.13.2**；Magpie 源码 **93ce0f423da24aca5db98bd3ff4bc8e3598a9dd5**，对应已安装 CLI/gateway **0.1.5235**。结果限定于这些实际测试版本，不承诺其他桌面构建完全兼容。
+
+### 单元与引擎验证
+
+- `npm run check`：**101 tests passed，0 failed**，包含默认行为、按供应商 `compactAt`、结构化决定、真实本机 HTTP 代理、RPC 生命周期、原生 turn 关联、取消后的迟到/重复请求、子 agent 输入限制、超时、历史未缩短拦截，以及启动器安装/备份/恢复回归；源文件语法检查通过。
+- 真实 Magpie/MoeJS middleware harness：**17 个顶层测试和原有 9 个子测试通过**；另 1 个仅适用于未来原生宿主能力的测试明确跳过。现有宿主的结构化桥决定已实际执行，0 load errors，0 hook failures。
+- 安装器用隔离临时目录及模拟启动函数验证。另在本机只读核对 App 的实际可执行文件、`pgrep -a` 包含祖先进程的行为、`open --env` 和桌面包中的 CLI override 入口；没有为验收强制退出当前桌面。
+
+### 真实 Codex 全链路
+
+`test/codex-harness` 使用**真实 Codex app-server、真实 Magpie gateway handler/MoeJS、本包实际 stdio bridge**，供应商为隔离的本机脚本化 HTTP 服务。测试期间 HOME、CODEX_HOME 和 XDG 配置均隔离，token 阈值设置得高于测试历史，不靠 token 自动压缩触发。压缩阈值为 3 组，暂停阈值为 8 组，便于快速重复验证。
+
+| 场景 | 实际结果 |
+| --- | --- |
+| 连续两个压缩窗口 | 2 次原生 `contextCompaction` 完成；7 次普通上游请求、2 次摘要请求，6 条最终答复 |
+| 未配置的另一供应商 | 7 次普通请求、0 次摘要请求，未自动压缩 |
+| 摘要 HTTP 400 失败 | 3 次普通请求、1 次摘要请求；保留原生失败，未自动继续或重复压缩 |
+| 摘要 HTTP 请求期间用户中断 | 上游实际收到摘要后中断，3 次普通请求、1 次摘要请求；原生 interrupted，未自动继续 |
+
+成功场景上游历史项数依次为 **`[3,5,7,11,4,6,8,14,4]`**。两次摘要后分别 **11→4、14→4**，历史中的模型回复组均 **3→0**。硬断言还检查了：真实 `exec_command` 执行 `printf` 并带回 `E2E_TOOL_DONE`、工具调用和结果始终配对、每次压缩后的待答用户请求只保留一次、内部 RPC 响应不泄漏给客户端。所有场景的 MoeJS hook failures 均为 0。
+
+另有隔离单元/真实 HTTP 边界测试覆盖结构化 marker 的严格格式、供应商/线程/原生 turn 关联、迟到请求、用户新输入、未知或未缩短历史，以及同一压缩决定不能造成自动循环。`thread/read` 展示历史未被用来证明模型上下文缩短；证据来自实际续跑 HTTP 请求。
+
+### 可复现命令
+
+```sh
+npm run check
+MAGPIE_SOURCE=/path/to/magpie npm run test:magpie
+MAGPIE_SOURCE=/path/to/magpie \
+MAGPIE_TURN_GUARD_CODEX=/absolute/path/to/codex \
+npm run test:codex
+npm pack --dry-run
+git diff --check
+```
+
+为真实引擎测试增加 `MAGPIE_TURN_GUARD_EVIDENCE=/tmp/turn-guard-evidence`，可保留环境信息、四个场景的 JSON 报告和客户端协议 trace。其中仅包含本测试合成请求，不记录 HTTP 鉴权头；默认不保留临时配置或 trace。
+
+### 尚未证明的范围
+
+- **不是星驰实网测试**：未发送真实 100 轮对话，无法校准星驰私有轮数口径，也不能保证估算阈值一定早于上游限制。
+- **不是桌面 UI 验收**：真实 app-server 引擎测试不代表当前运行中的桌面已启用桥。需要完全退出后通过安装的启动器重新打开；桥不能热插。
+- `compactAt` 默认仍为 0。只有明确启用桥和对应供应商阈值才自动压缩；默认星驰 80/90 预警/暂停保持不变。原有 Codex 全局 token 阈值无需更改。
+- GitHub/npm 发布、社区 PR 审核及本机实际安装状态需要分别核实，不能从本地测试通过推导。
+
+## v0.1.1 historical verification — 2026-12-01
 
 ## Verified locally
 
