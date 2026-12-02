@@ -2,21 +2,21 @@
 
 <img src="assets/icon.png" width="96" height="96" alt="Turn Guard：回合环、护盾与琥珀色检查点" />
 
-按供应商配置会话轮数预警与压缩检查点的 **Magpie gateway middleware 插件**。默认仅作用于星驰 `xingchiapi`：历史估算到 **80 组模型回复时提醒，90 组时暂停普通请求**，提示在 Codex 输入 `/compact`。
+按供应商配置会话轮数预警与压缩检查点的 **Magpie gateway middleware 插件**。默认 `providers: {}`，不处理任何供应商；配置对应供应商 ID 和阈值后才启用预警、暂停或自动压缩。
 
-**这里统计的是当前请求历史中的模型回复组，不是供应商内部的精确计数。** 它不能保证一定避开上游的 100 轮限制。默认保持提醒与暂停；没有启用客户端桥时，不会自动压缩。尚未跑到星驰真实服务的 100 轮上限做计数校准。
+**这里统计的是当前请求历史中的模型回复组，不是供应商内部的精确计数。** 它不能保证一定避开上游的轮数限制。没有启用客户端桥时，不会自动压缩。尚未跑到星驰真实服务的 100 轮上限做计数校准。
 
-`v0.2.0` 增加显式启用的 `compactAt` 和 Codex 客户端桥：达到阈值后，由桥调用 Codex 正式的 `thread/compact/start`，等压缩完成后自动继续待答请求。**无需修改 Magpie 主程序。** 桥只在你用它启动 Codex 后生效，不能热插入已经运行的桌面进程；未启用时现有提醒和暂停行为保持不变。
+`v0.2.0` 增加显式启用的 `compactAt` 和 Codex 客户端桥：达到阈值后，由桥调用 Codex 正式的 `thread/compact/start`，等压缩完成后自动继续待答请求。**无需修改 Magpie 主程序。** 桥只在你用它启动 Codex 后生效，不能热插入已经运行的桌面进程；未启用时遵循已配置的预警和暂停规则。
 
 ## 安装
 
 需要支持 `magpie.middleware`、`onRequest`、`onProvider` 的 Magpie。已在 Magpie **0.1.5235** 对应本地源码引擎上测试。
 
 ```sh
-magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.0
+magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.1
 ```
 
-默认规则由代码提供，安装后无需填写选项。使用 GitHub 默认分支可接收后续更新：
+安装后先配置需要处理的供应商。升级保留 Magpie 中已保存的插件选项；清除选项后恢复为空规则。使用 GitHub 默认分支可接收后续更新：
 
 ```sh
 magpie plugin add github:cduyzh/magpie-turn-guard
@@ -29,26 +29,27 @@ magpie plugin add github:cduyzh/magpie-turn-guard
 在 Magpie 的插件 Options 中填写 JSON，或执行：
 
 ```sh
-magpie plugin options magpie-turn-guard '{"language":"zh-CN","providers":{"xingchiapi":{"warnAt":80,"stopAt":90},"another-provider":{"warnAt":50,"stopAt":65}}}'
+magpie plugin options magpie-turn-guard '{"language":"zh-CN","providers":{"another-provider":{"warnAt":50,"stopAt":65},"xingchiapi":{"warnAt":80,"stopAt":90}}}'
 ```
 
-`another-provider` 是示例，请替换成 Magpie 实际的供应商 **ID**，不是显示名称或 API 域名。规则适用于该供应商的所有模型。`providers` 一旦显式填写，会整体替换默认规则；没有列出的供应商不处理。它不是在默认星驰规则上做增量合并。
+`another-provider` 和 `xingchiapi` 是并列的配置示例；请按需替换为 Magpie 实际的供应商 **ID**，不是显示名称或 API 域名。规则适用于该供应商的所有模型。没有列出的供应商不处理；插件不内置任何供应商专属规则。
 
 | 选项 | 含义 |
 | --- | --- |
 | `enabled` | 总开关，默认 `true` |
 | `language` | 提醒语言：`zh-CN`（默认）或 `en` |
+| `providers` | 显式配置的供应商规则，默认 `{}`，不处理任何供应商 |
 | `providers.<id>.warnAt` | 估算回复组数达到此值后，在系统提示中加入提醒；默认 `80`，`0` 关闭此预警 |
 | `providers.<id>.compactAt` | 自动压缩阈值；默认 `0`（关闭）。需要 Codex 客户端桥、流式 Responses 和显式供应商模型 |
 | `compactionBridge` | 仅安装并使用客户端桥时设为 `"codex-stdio-v1"`；未设置时不向旧宿主发送自动压缩指令 |
 | `providers.<id>.stopAt` | 显式选择该供应商的模型时，达到此值暂停普通请求；自定义规则未填时默认 `0`，不暂停 |
 | `providers.<id>: false` | 关闭该供应商规则 |
 
-代码自带的星驰规则为 `warnAt:80, stopAt:90, compactAt:0`。自定义规则阈值必须为非负整数；预警和暂停都启用时，`stopAt >= warnAt`；自动压缩和暂停都启用时，`compactAt < stopAt`。选项格式详见 [options.schema.json](options.schema.json)。非法规则会在 Magpie middleware 诊断中记录错误；Magpie 的异常处理为 **fail open**，不会继续提供暂停保护。
+规则阈值必须为非负整数；预警和暂停都启用时，`stopAt >= warnAt`；自动压缩和暂停都启用时，`compactAt < stopAt`。选项格式详见 [options.schema.json](options.schema.json)。非法规则会在 Magpie middleware 诊断中记录错误；Magpie 的异常处理为 **fail open**，不会继续提供暂停保护。
 
 ### Codex 自动压缩
 
-安装 `v0.2.0` 插件后，在 Node.js 22 或更新版本下运行一次安装器（macOS 桌面启动器）：
+安装 `v0.2.1` 插件后，在 Node.js 22 或更新版本下运行一次安装器（macOS 桌面启动器）：
 
 ```sh
 node ~/.config/magpie/plugins/node_modules/magpie-turn-guard/scripts/install-codex-bridge.mjs
@@ -94,7 +95,7 @@ magpie plugin options magpie-turn-guard '{"providers":{"xingchiapi":{"warnAt":80
 magpie plugin options magpie-turn-guard '{"providers":{}}'
 ```
 
-清除选项恢复默认星驰规则：
+清除选项恢复默认空规则：
 
 ```sh
 magpie plugin options magpie-turn-guard off
@@ -140,7 +141,7 @@ magpie plugin rm magpie-turn-guard
 
 ## 隐私与依赖
 
-中间件无第三方 JavaScript 依赖，不联网、不读写文件、不存储提示词、不读取或记录 API key。它只在 Magpie 传入的请求对象中扫描历史结构、加入提醒或拒绝请求。提醒文字会随请求发给对应模型供应商。中间件由 Magpie 的 Go 内嵌 MoeJS 执行，不使用 Node/Bun API。
+中间件无第三方 JavaScript 依赖，不联网、不读写文件、不存储提示词、不读取或记录 API key。它只在 Magpie 传入的请求对象中扫描历史结构、加入提醒或拒绝请求。提醒文字会随请求发给对应模型供应商，使用中性的去重标记；本地拒绝和桥协议的标记不会作为上游预警注入。中间件由 Magpie 的 Go 内嵌 MoeJS 执行，不使用 Node/Bun API。
 
 可选的 Codex 桥使用 Node.js 内置模块，启动自己拥有的 Codex app-server 子进程，并在随机端口的本机 HTTP 代理中转发其 Magpie 请求。它会在内存中读取请求以校验线程与历史计数，不把请求内容或凭据写入日志、文件；请求原有的鉴权头仍转发给你配置的 Magpie 网关。安装器仅写入启动器、安装记录和 Turn Guard 选项备份，不更改 Codex 的全局 token 阈值。
 
@@ -196,7 +197,7 @@ npm pack --dry-run
 
 ## English
 
-Provider-specific **estimated history turn** warnings and compaction checkpoints for Magpie. Defaults to `xingchiapi` only: warn at 80 assistant response groups, pause direct provider requests at 90. Configure arbitrary provider IDs through `magpie plugin options`. Version `0.2.0` adds opt-in `compactAt` plus a Codex app-server bridge, using the existing Magpie middleware API. Launch Codex through the bridge to invoke native compaction and resume automatically. The first resumed HTTP request must show fewer estimated response groups before it is forwarded. Failures, timeouts and user cancellation stop recovery. Existing warning/pause defaults remain unchanged; routed groups receive warnings only. The middleware has no runtime dependencies or persistent state; the optional bridge forwards local HTTP traffic and the installer saves launcher files and option backups. This does not reproduce Xingchi's exact 100-turn counter. English warnings: set `"language":"en"`.
+Provider-specific **estimated history turn** warnings and compaction checkpoints for Magpie. Defaults to `providers: {}` and leaves every provider untouched until configured. Configure arbitrary provider IDs through `magpie plugin options`; Xingchi is one configuration example alongside other providers. Version `0.2.0` adds opt-in `compactAt` plus a Codex app-server bridge, using the existing Magpie middleware API. Launch Codex through the bridge to invoke native compaction and resume automatically. The macOS launcher explicitly enables Xingchi at 80 estimated response groups and preserves existing provider options. The first resumed HTTP request must show fewer estimated response groups before it is forwarded. Failures, timeouts and user cancellation stop recovery. Routed groups receive configured warnings only. The middleware has no runtime dependencies or persistent state; the optional bridge forwards local HTTP traffic and the installer saves launcher files and option backups. This does not reproduce Xingchi's exact 100-turn counter. English warnings: set `"language":"en"`.
 
 ## License
 

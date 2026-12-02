@@ -97,6 +97,29 @@ func bodyFor(model string, items []map[string]any) []byte {
 
 func hasReminder(b []byte) bool { return bytes.Contains(b, []byte("/compact")) }
 
+func warningOptions() map[string]any {
+	return map[string]any{"providers": map[string]any{"xingchiapi": map[string]any{"warnAt": 80, "stopAt": 90}}}
+}
+
+func nativeBodyFor(protocol, model string, n int) []byte {
+	if protocol == "responses" {
+		return bodyFor(model, history(n))
+	}
+	if protocol != "gemini" {
+		body, _ := json.Marshal(map[string]any{"model": model, "messages": history(n)})
+		return body
+	}
+	var contents []map[string]any
+	for i := 0; i < n; i++ {
+		contents = append(contents,
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "continue"}}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"text": "working"}}})
+	}
+	contents = append(contents, map[string]any{"role": "user", "parts": []any{map[string]any{"text": "continue"}}})
+	body, _ := json.Marshal(map[string]any{"model": model, "contents": contents})
+	return body
+}
+
 // Reflection keeps the same harness buildable on released hosts that do not
 // yet expose the experimental compaction decision.
 func hostCompaction() bool {
@@ -215,8 +238,8 @@ func TestAutomaticCompactionPassesSummaryAndResets(t *testing.T) {
 	}
 }
 
-func TestDefaultWarnAndStopBoundaries(t *testing.T) {
-	install(t, nil)
+func TestConfiguredWarnAndStopBoundaries(t *testing.T) {
+	install(t, warningOptions())
 	for _, n := range []int{0, 79, 80, 89, 90} {
 		in := bodyFor("xingchiapi/test", history(n))
 		out, rej := request(t, in, "xingchiapi", "/v1/responses")
@@ -235,8 +258,55 @@ func TestDefaultWarnAndStopBoundaries(t *testing.T) {
 	}
 }
 
+func TestUnconfiguredProvidersKeepExactRequestBytes(t *testing.T) {
+	for _, bridge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bridge=%v", bridge), func(t *testing.T) {
+			var options map[string]any
+			if bridge {
+				options = map[string]any{"compactionBridge": "codex-stdio-v1"}
+			}
+			install(t, options)
+			for _, protocol := range []string{"responses", "chat", "anthropic", "gemini"} {
+				for _, provider := range []string{"xingchiapi", "another"} {
+					in := append([]byte(" \n"), nativeBodyFor(protocol, provider+"/test", 200)...)
+					in = append(in, []byte("  \n")...)
+					out, rej := requestAs(t, in, provider, "/v1/test", protocol)
+					if rej != nil || !bytes.Equal(in, out) {
+						t.Fatalf("unconfigured %s/%s was changed: reject=%+v equal=%v", protocol, provider, rej, bytes.Equal(in, out))
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUpstreamWarningsAreNeutralAndDeduplicated(t *testing.T) {
+	for _, language := range []string{"zh-CN", "en"} {
+		t.Run(language, func(t *testing.T) {
+			options := warningOptions()
+			options["language"] = language
+			install(t, options)
+			for _, protocol := range []string{"responses", "chat", "anthropic", "gemini"} {
+				in := nativeBodyFor(protocol, "xingchiapi/test", 80)
+				out, rej := requestAs(t, in, "xingchiapi", "/v1/test", protocol)
+				if rej != nil || !hasReminder(out) || bytes.Contains(bytes.ToLower(out), []byte("magpie")) || !bytes.Contains(out, []byte("[turn-guard]")) {
+					t.Fatalf("%s upstream warning was not neutral: %s %+v", protocol, out, rej)
+				}
+				repeated, rej := requestAs(t, out, "xingchiapi", "/v1/test", protocol)
+				if rej != nil || !bytes.Equal(out, repeated) {
+					t.Fatalf("%s warning was duplicated: %s %+v", protocol, repeated, rej)
+				}
+				_, rej = requestAs(t, nativeBodyFor(protocol, "xingchiapi/test", 90), "xingchiapi", "/v1/test", protocol)
+				if rej == nil || !strings.HasPrefix(rej.Message, "[magpie-turn-guard]") {
+					t.Fatalf("%s local pause lost its identifying marker: %+v", protocol, rej)
+				}
+			}
+		})
+	}
+}
+
 func TestOtherProvidersKeepExactRequestBytes(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	in := append([]byte(" \n"), bodyFor("another/test", history(100))...)
 	in = append(in, []byte("  \n")...)
 	out, rej := request(t, in, "another", "/v1/responses")
@@ -258,7 +328,7 @@ func TestArbitraryProviderOptions(t *testing.T) {
 }
 
 func TestRoutedProviderWarnsWithoutRejectingGroup(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	in := bodyFor("group/smart", history(95))
 	out, rej := request(t, in, "xingchiapi", "/v1/responses")
 	if rej != nil || !hasReminder(out) {
@@ -271,7 +341,7 @@ func TestRoutedProviderWarnsWithoutRejectingGroup(t *testing.T) {
 }
 
 func TestCompactionRequestsAlwaysPass(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	items := append(history(95), map[string]any{"type": "compaction_trigger"})
 	in := bodyFor("xingchiapi/test", items)
 	out, rej := request(t, in, "xingchiapi", "/v1/responses")
@@ -302,7 +372,7 @@ func TestCompactionRequestsAlwaysPass(t *testing.T) {
 }
 
 func TestCompactedHistoryAndFreshConversationsReset(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	for _, kind := range []string{"compaction", "compaction_summary", "context_compaction"} {
 		old := history(95)
 		old = append(old, map[string]any{"type": kind, "encrypted_content": "opaque-summary"})
@@ -348,7 +418,7 @@ func TestReasoningMessagesAndParallelCallsShareOneEstimatedRound(t *testing.T) {
 }
 
 func TestToolSearchHistoryCountsEveryModelReply(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	items := make([]map[string]any, 0, 302)
 	for i := 0; i < 100; i++ {
 		id := fmt.Sprintf("s%d", i)
@@ -366,7 +436,7 @@ func TestToolSearchHistoryCountsEveryModelReply(t *testing.T) {
 }
 
 func TestCompactionLeadsWithinMagpieWindowPass(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	system := strings.Repeat("billing-header ", 120) + "You are a helpful AI assistant tasked with summarizing conversations."
 	items := history(95)
 	in, _ := json.Marshal(map[string]any{"model": "xingchiapi/test", "input": items, "instructions": system})
@@ -426,7 +496,7 @@ func TestOtherClientProtocolsUseTheirNativeHistoryAndSystemFields(t *testing.T) 
 }
 
 func TestChatCompactionSystemAndDeveloperInstructionsPass(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	for _, role := range []string{"system", "developer"} {
 		t.Run(role, func(t *testing.T) {
 			messages := append([]map[string]any{{"role": role, "content": "You are a context summarization agent. Summarize the conversation."}}, history(95)...)
@@ -440,7 +510,7 @@ func TestChatCompactionSystemAndDeveloperInstructionsPass(t *testing.T) {
 }
 
 func TestGeminiSystemInstructionCompactionPasses(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	var contents []map[string]any
 	for i := 0; i < 95; i++ {
 		contents = append(contents,
@@ -459,7 +529,7 @@ func TestGeminiSystemInstructionCompactionPasses(t *testing.T) {
 }
 
 func TestMagpieDecodedCodexSummaryResetsButDoesNotDisableFutureProtection(t *testing.T) {
-	install(t, nil)
+	install(t, warningOptions())
 	// codexInputAs decodes Magpie's compaction item before middleware sees it.
 	// Use Magpie's real prefix rather than inventing a plugin-only marker.
 	boundary := append(history(95), codexsummary.UserMessage(codexsummary.Prefix+"\nShort summary."))

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-02
+
+- Default to `providers: {}` so the public middleware only processes explicitly configured providers. Existing saved provider rules remain effective; the opt-in Codex launcher still prepares Xingchi thresholds when explicitly used.
+- Use a neutral deduplication marker in upstream warnings across all supported protocols and languages. Keep local rejection and bridge decision markers unchanged.
+- Align the icon URL with this package's release tag and document provider-neutral setup examples for community review.
+
 ## 0.2.0 — 2026-12-02
 
 - Add opt-in, per-provider `compactAt` (default `0`) and `compactionBridge: "codex-stdio-v1"` for Codex automatic compaction.

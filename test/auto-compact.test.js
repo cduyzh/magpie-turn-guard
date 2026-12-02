@@ -27,8 +27,8 @@ function context(options = configured) {
   };
 }
 
-test("automatic compaction is opt-in; old defaults still warn and stop", () => {
-  for (const options of [{}, { providers: { xingchiapi: { warnAt: 80, stopAt: 90 } } },
+test("automatic compaction is opt-in; configured warning rules still warn and stop", () => {
+  for (const options of [{ providers: { xingchiapi: { warnAt: 80, stopAt: 90 } } },
     { providers: { xingchiapi: { warnAt: 80, compactAt: 0, stopAt: 90 } } }]) {
     const ctx = context(options), input = request(80);
     onRequest(input, ctx);

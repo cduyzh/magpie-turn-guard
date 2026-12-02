@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { estimateTurns, isCompaction, onRequest, onProvider } from "../src/index.js";
 
+const warningOptions = { providers: { xingchiapi: { warnAt: 80, stopAt: 90 } } };
+
 function history(n, protocol = "responses") {
   const result = [];
   for (let i = 0; i < n; i++) {
@@ -16,7 +18,7 @@ function body(n, protocol = "responses", model = "xingchiapi/model") {
   const key = protocol === "responses" ? "input" : protocol === "gemini" ? "contents" : "messages";
   return { model, [key]: history(n, protocol) };
 }
-function context(protocol = "responses", options = {}, provider = "xingchiapi") {
+function context(protocol = "responses", options = warningOptions, provider = "xingchiapi") {
   return { protocol, model: provider + "/model", path: "/v1/" + (protocol === "responses" ? "responses" : "messages"),
     options, state: {}, provider: { id: provider }, reject(status, message) { this.rejection = { status, message }; } };
 }
@@ -37,7 +39,7 @@ for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
     const input = body(80, protocol), before = clone(input), ctx = context(protocol);
     assert.equal(onRequest(input, ctx), undefined);
     const output = onProvider(input, ctx);
-    assert.match(JSON.stringify(output), /magpie-turn-guard/);
+    assert.match(JSON.stringify(output), /\[turn-guard\]/);
     assert.match(JSON.stringify(output), /80/);
     const key = protocol === "responses" ? "input" : protocol === "gemini" ? "contents" : "messages";
     if (protocol === "chat") assert.deepEqual(output.messages.slice(1), before.messages);
@@ -49,6 +51,7 @@ for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
     assert.equal(ctx.rejection.status, 400);
     assert.match(ctx.rejection.message, /\/compact/);
     assert.match(ctx.rejection.message, /90/);
+    assert.match(ctx.rejection.message, /^\[magpie-turn-guard\]/);
   });
   test(protocol + ": warnings are idempotent", () => {
     const input = body(80, protocol), ctx = context(protocol);
@@ -58,6 +61,46 @@ for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
     assert.deepEqual(input, once);
   });
 }
+
+for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
+  for (const language of ["zh-CN", "en"]) {
+    test(protocol + ": " + language + " upstream warning is neutral and idempotent", () => {
+      const input = body(80, protocol);
+      const ctx = context(protocol, { ...warningOptions, language });
+      const output = onProvider(input, ctx);
+      const serialized = JSON.stringify(output);
+      assert.match(serialized, /\[turn-guard\]/);
+      assert.doesNotMatch(serialized, /magpie/i);
+      assert.match(serialized, language === "en" ? /estimated 80/ : /估算已有 80/);
+      const once = clone(output);
+      assert.equal(onProvider(input, ctx), undefined);
+      assert.deepEqual(input, once);
+      onRequest(body(90, protocol), ctx);
+      assert.match(ctx.rejection.message, /^\[magpie-turn-guard\]/);
+    });
+  }
+}
+
+test("unconfigured suppliers remain untouched across protocols even with bridge opt-in", () => {
+  for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
+    for (const provider of ["xingchiapi", "another"]) {
+      for (const options of [undefined, null, {}, { language: "en" }, { providers: {} },
+        { compactionBridge: "codex-stdio-v1" }]) {
+        const input = body(200, protocol, provider + "/model"), before = clone(input);
+        const ctx = context(protocol, {}, provider);
+        ctx.options = options;
+        ctx.agent = "codex";
+        ctx.stream = true;
+        ctx.requestCompaction = reason => { ctx.compaction = reason; };
+        assert.equal(onRequest(input, ctx), undefined);
+        assert.equal(onProvider(input, ctx), undefined);
+        assert.equal(ctx.rejection, undefined);
+        assert.equal(ctx.compaction, undefined);
+        assert.deepEqual(input, before);
+      }
+    }
+  }
+});
 
 test("responses: parallel tool-only calls and reasoning are one reply group", () => {
   const input = { input: [
@@ -257,14 +300,14 @@ test("quoted compaction prompts and malformed metadata do not disable protection
 });
 
 test("other providers remain untouched even above 100", () => {
-  const input = body(200, "responses", "other/model"), ctx = context("responses", {}, "other"), before = clone(input);
+  const input = body(200, "responses", "other/model"), ctx = context("responses", warningOptions, "other"), before = clone(input);
   assert.equal(onRequest(input, ctx), undefined);
   assert.equal(onProvider(input, ctx), undefined);
   assert.deepEqual(input, before);
   assert.equal(ctx.rejection, undefined);
 });
 
-test("any provider ID can receive custom thresholds; explicit map replaces defaults", () => {
+test("any provider ID can receive custom thresholds; unlisted providers stay inactive", () => {
   const options = { language: "en", providers: { arbitrary: { warnAt: 2, stopAt: 3 } } };
   const ctx = context("responses", options, "arbitrary");
   assert.match(onProvider(body(2, "responses", "arbitrary/m"), ctx).instructions, /estimated 2/);
@@ -361,6 +404,7 @@ test("existing system/instructions and Anthropic cache controls are preserved", 
 test("package conforms to middleware-only discovery and entry is committed source", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
   assert.equal(pkg.magpie.middleware, "./src/index.js");
+  assert.deepEqual(pkg.magpie.options.providers, {});
   assert.equal(pkg.main, undefined); assert.equal(pkg.exports, undefined);
   assert.match(readFileSync(new URL("../" + pkg.magpie.middleware, import.meta.url), "utf8"), /export function onProvider/);
 });

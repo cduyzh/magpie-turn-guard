@@ -1,6 +1,7 @@
 // Pure synchronous JS: Magpie runs this in MoeJS, not Node or Bun.
 const MARKER = "[magpie-turn-guard]";
-const DEFAULT_PROVIDERS = { xingchiapi: { warnAt: 80, stopAt: 90 } };
+const WARNING_MARKER = "[turn-guard]";
+const DEFAULT_PROVIDERS = {};
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -243,14 +244,15 @@ export function estimateTurns(body, protocol) {
 }
 
 function message(provider, count, rule, english, stop) {
+  const marker = stop ? MARKER : WARNING_MARKER;
   if (english) {
-    return MARKER + " " + provider + ": estimated " + count + " assistant response groups in the current history" +
+    return marker + " " + provider + ": estimated " + count + " assistant response groups in the current history" +
       (stop ? " (stopAt=" + rule.stopAt + "). Request paused before sending to the provider. " : " (warning threshold=" + rule.warnAt + "). ") +
       "The provider may count turns differently. " +
       (stop ? "In Codex, run /compact, then continue; other clients should compact or start a new chat. Compaction requests remain allowed." :
         "Tell the user soon to run /compact in Codex (or compact/start a new chat in their client). Finish at a safe checkpoint and avoid starting a long tool loop. Do not claim compaction has already happened.");
   }
-  return MARKER + " " + provider + "：当前历史估算已有 " + count + " 组模型回复" +
+  return marker + " " + provider + "：当前历史估算已有 " + count + " 组模型回复" +
     (stop ? "（暂停阈值 " + rule.stopAt + "）。请求已在发送至供应商前暂停。" : "（提醒阈值 " + rule.warnAt + "）。") +
     "此估算不等于供应商的精确轮数。" +
     (stop ? "请在 Codex 输入 /compact 压缩后继续；其他客户端请压缩或新建会话。压缩请求仍会放行。" :
@@ -316,22 +318,22 @@ export function onProvider(body, ctx) {
   if (ctx.protocol === "responses") {
     // Instructions work with both an input array and Responses string inputs.
     if (body.instructions !== undefined && typeof body.instructions !== "string") return;
-    if (typeof body.instructions === "string" && body.instructions.indexOf(MARKER) !== -1) return;
+    if (typeof body.instructions === "string" && body.instructions.indexOf(WARNING_MARKER) !== -1) return;
     body.instructions = body.instructions ? body.instructions + "\n\n" + warning : warning;
   } else if (ctx.protocol === "anthropic") {
-    if (textOf(body.system).indexOf(MARKER) !== -1) return;
+    if (textOf(body.system).indexOf(WARNING_MARKER) !== -1) return;
     if (Array.isArray(body.system)) body.system.push({ type: "text", text: warning });
     else if (body.system === undefined || typeof body.system === "string") body.system = body.system ? body.system + "\n\n" + warning : warning;
     else return;
   } else if (ctx.protocol === "chat") {
     if (!Array.isArray(body.messages)) return;
-    for (const item of body.messages) if (item.role === "system" && textOf(item.content).indexOf(MARKER) !== -1) return;
+    for (const item of body.messages) if (item.role === "system" && textOf(item.content).indexOf(WARNING_MARKER) !== -1) return;
     body.messages.unshift({ role: "system", content: warning });
   } else {
     if (body.systemInstruction !== undefined && !record(body.systemInstruction)) return;
     const system = body.systemInstruction || {};
     if (system.parts !== undefined && !Array.isArray(system.parts)) return;
-    if (textOf(system.parts).indexOf(MARKER) !== -1) return;
+    if (textOf(system.parts).indexOf(WARNING_MARKER) !== -1) return;
     system.parts = (system.parts || []).concat([{ text: warning }]);
     body.systemInstruction = system;
   }

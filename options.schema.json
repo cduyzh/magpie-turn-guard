@@ -9,7 +9,8 @@
     "compactionBridge": { "enum": [false, "codex-stdio-v1"], "default": false, "description": "Explicit opt-in to the matching local Codex stdio bridge. Enable only when that bridge starts the Codex app-server; without it, the structured HTTP 400 pauses the turn." },
     "providers": {
       "type": "object",
-      "description": "Provider IDs, not display names. An explicit object replaces the default xingchiapi rule; {} disables all providers.",
+      "default": {},
+      "description": "Provider IDs, not display names. No providers are configured by default. Only explicitly listed providers are processed; {} disables all providers.",
       "additionalProperties": {
         "oneOf": [
           { "const": false },
