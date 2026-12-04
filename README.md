@@ -13,16 +13,18 @@
 需要支持 `magpie.middleware`、`onRequest`、`onProvider` 的 Magpie。已在 Magpie **0.1.5235** 对应本地源码引擎上测试。
 
 ```sh
-magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.1
-```
-
-安装后先配置需要处理的供应商。升级保留 Magpie 中已保存的插件选项；清除选项后恢复为空规则。使用 GitHub 默认分支可接收后续更新：
-
-```sh
 magpie plugin add github:cduyzh/magpie-turn-guard
 ```
 
+安装后先配置需要处理的供应商。升级保留 Magpie 中已保存的插件选项；清除选项后恢复为空规则。上述安装来源跟随 GitHub 默认分支，可接收后续更新。需要固定版本时也可安装 tag：
+
+```sh
+magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.1
+```
+
 固定 tag 安装不会随 `magpie plugin update` 自动跨版本。升级时请安装新 tag，或改用默认分支。插件在 Magpie 的 Plugins 页面可以关闭、配置和移除；内置 `middleware` 插件必须处于启用状态。
+
+Magpie `0.1.5305` 与 Bun `1.4.5` 对附注 tag 的更新检查可能误报提交不一致，例如 `left it at b9fa5fb, though its repository is at 7552574`。这两个值分别是 `v0.2.1` 的 tag 对象和它指向的代码提交；遇到此错误可重新执行上面的默认分支安装命令，保留已保存的选项。默认分支来源的完整 CLI 更新流程已在隔离环境中复测通过。
 
 ## 任意供应商阈值
 
@@ -185,7 +187,7 @@ MAGPIE_TURN_GUARD_CODEX=/absolute/path/to/codex \
 node scripts/test-codex.mjs
 ```
 
-该测试使用真实 Codex app-server、真实 Magpie handler/MoeJS 和本包的桥，供应商为本机脚本化 HTTP 服务。它不消耗星驰额度，也不能代替星驰真实计数校准或桌面 UI 验收。当前验证结果见 [TESTING.md](TESTING.md)。接口实现可参阅 [OpenAI Codex 源码](https://github.com/openai/codex)；实际引擎验证版本为 `0.171.0-alpha.13.2`。
+该测试使用真实 Codex app-server、真实 Magpie handler/MoeJS 和本包的桥，供应商为本机脚本化 HTTP 服务。它不消耗星驰额度，也不能代替星驰真实计数校准或桌面 UI 验收。另已完成隔离的星驰实网低阈值验证：客户端未发送压缩 RPC，桥触发原生压缩后自动续答；长回复场景的历史文本从 9995 降至 7025 个字符。该结果不代表 token 数下降、桌面已激活或星驰 100 轮私有计数已校准。当前验证结果及隔离审计限制见 [TESTING.md](TESTING.md)。接口实现可参阅 [OpenAI Codex 源码](https://github.com/openai/codex)；当前实际引擎验证版本为 `0.173.0-alpha.4.1`，旧版验证保留在测试记录中。
 
 打包检查：
 

@@ -1,5 +1,16 @@
 # 验证记录
 
+## v0.2.1 安装更新与当前 Codex 回归 — 2026-12-04
+
+- 已安装 Magpie **0.1.5305** / Bun **1.4.5**：使用独立 `XDG_CONFIG_HOME`、`XDG_CACHE_HOME` 和 Bun 缓存，仅安装本插件，依次执行默认分支来源的 `plugin add`、保存星驰 80/90 选项、`plugin update`、`plugin list --json`，全部 exit 0，更新输出 `plugins updated`。读回版本 `0.2.1`、代码提交 `7552574`，选项精确保留。正式 `plugins.json`、插件依赖清单、`bun.lock` 与 `.bun-tag` 前后 SHA-256 相同，未更新其他插件。GUI 更新按钮未点验。
+- 确认固定附注 tag 的误报原因：`v0.2.1` tag 对象为 `b9fa5fb`，指向代码提交 `7552574`。默认分支来源的 Bun 安装记录与 Magpie 获取的远程代码提交一致。本次未重写 tag 或修改 Magpie 核心。
+- 第一轮更新测试仅隔离 XDG，未隔离进程 HOME，曾导致正式 Codex 模型目录被 Magpie 同步为空；已用官方 `magpie agent config codex --json` 生成的合法目录恢复，原模型选择、供应商与 token 阈值保留。后续测试同时隔离进程 HOME、USERPROFILE、CODEX_HOME 及 XDG，并检查正式 Codex 配置与模型目录的前后指纹。只比较 Magpie 配置不足以证明完整隔离。
+- 当前 **Codex CLI 0.173.0-alpha.4.1** / Node **24.18.0**，真实 Magpie/MoeJS 源码 `0f88e6d4bf4bea8808b0af7ceda1aee6996c45d0`：四个隔离全链路场景重新全部通过，无需兼容性改动。连续两次原生压缩并续跑产生 7 次普通请求、2 次摘要请求、2 次完成的 `contextCompaction` 与 6 条最终答复；实际发往上游的历史项数为 `[3,5,7,11,4,6,8,14,4]`。其他供应商 7 次普通请求、0 次摘要请求；摘要失败和用户中断均在 3 次普通请求、1 次摘要请求后停止，不自动续跑。所有 middleware hook failures 为 0，内部 RPC 响应未泄漏给客户端，源码哈希全程稳定。
+- 星驰实网短回复场景：独立 HOME / USERPROFILE / CODEX_HOME / XDG，真实上游 `api.xingchiapi.com`、模型 `gpt-6.1-sol`，`compactAt:1`。真实 Magpie/MoeJS 源码为 `93ce0f423da24aca5db98bd3ff4bc8e3598a9dd5`，Codex CLI 为 `0.173.0-alpha.4.1`。2 次普通请求、1 次摘要请求全部 HTTP 200，1 次原生 `contextCompaction` 完成后自动答复 `LIVE_ACK_2`。测试客户端只发送 2 次用户 `turn/start`，压缩 RPC 为 0；压缩由本包桥触发。原生 `replacement_history` 中 assistant 回复组从 1 变为 0，待答用户消息恰好保留 1 条；8 个正式 Magpie/Codex 文件的 SHA-256 前后相同。短 ACK 场景的文本总量从 6082 增至 6790 个字符，故该场景只能证明原生压缩、轮次重置与自动续跑，不能证明 token 或文本总量下降。
+- 同一实网及引擎版本的长回复场景：首答为 120 行合成文本，仍只算 1 个回复组。2 次普通请求、1 次摘要请求全部 HTTP 200；客户端仍只发送 2 次用户 `turn/start`、0 次压缩 RPC。桥触发的 1 次原生 `contextCompaction` 完成后自动续跑并得到 `LIVE_ACK_2`，内部 RPC 响应未泄漏给客户端，middleware hook failures 为 0。对比阈值拦截时的待答历史与压缩后实际续跑历史，文本 **9995→7025 个字符（减少 2970）**，assistant 回复组 **1→0**，待答用户消息仍恰好 1 条；原生历史项总数为 **9→9**。`report.json` 的 HTTP 观察与 `native-history-evidence.json` 的原生 rollout 统计相互印证；本例字符数与 UTF-8 字节数相同，没有据此断言 token 数下降。
+- 实网隔离审计：长回复场景的 `environment.json` 记录 `formalFilesUnchanged:false`，唯一变化路径为正式 Magpie 的 `settings.json`。现成并发审计只发现 `/windowAt` 变化、备份与基线哈希相同，未推断写入来源；因此不能宣称本轮所有正式文件均未变化。两轮都使用独立测试配置；清理审计确认测试进程已退出、临时凭据副本已删除、剩余测试文件未检出本次星驰凭据，未继续发起实网请求。
+- 当前桌面进程没有加载桥的启动环境，正式选项仍为星驰 `warnAt:80 / stopAt:90`，无 `compactAt`；桌面激活仍待完成。低阈值实网测试没有校准星驰的 100 轮私有计数。npm 发布、社区 PR 合并也需分别核验，不能从本节测试推导。
+
 ## v0.2.1 — 2026-12-02
 
 - Node.js 24.18.0：`npm run check` **110/110 PASS**，包括默认空供应商跨协议放行、四协议双语言上游提示无 `magpie` 且幂等、本地拒绝标记保留，以及原有自动压缩桥和安装器回归。
