@@ -1,0 +1,293 @@
+name: Publish to npm
+run-name: npm publish ${{ inputs.tag }} [${{ inputs.request_id || github.run_id }}]
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag matching package.json, for example v0.2.2
+        required: true
+        type: string
+      request_id:
+        description: Optional UUID used by the terminal helper to identify this run
+        required: false
+        type: string
+      expected_commit:
+        description: Optional full commit SHA resolved by the terminal helper
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      tag_object: ${{ steps.release.outputs.tag_object }}
+      version: ${{ steps.release.outputs.version }}
+      dist_tag: ${{ steps.release.outputs.dist_tag }}
+    steps:
+      - name: Require the canonical repository and main workflow
+        shell: bash
+        run: |
+          test "$GITHUB_REPOSITORY" = cduyzh/magpie-turn-guard
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = cduyzh/magpie-turn-guard/.github/workflows/publish.yml@refs/heads/main
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Resolve the existing tag to an immutable commit
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          const { RELEASE_TAG: tag, REQUEST_ID: requestId, EXPECTED_COMMIT: expected } = process.env;
+          const identifier = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
+          const version = new RegExp(`^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-${identifier}(?:\\.${identifier})*)?$`);
+          assert(version.test(tag), 'Use a canonical vMAJOR.MINOR.PATCH tag, optionally with a SemVer prerelease; build metadata is not supported.');
+          assert(!requestId || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId), 'request_id must be a UUID.');
+          assert(!expected || /^[0-9a-f]{40}$/.test(expected), 'expected_commit must be a full commit SHA.');
+          const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+          assert(['https://github.com/cduyzh/magpie-turn-guard', 'https://github.com/cduyzh/magpie-turn-guard.git'].includes(git('remote', 'get-url', 'origin')), 'The origin must be the canonical repository.');
+          const ref = `refs/tags/${tag}`;
+          const refs = new Map(git('ls-remote', '--tags', 'origin', ref, `${ref}^{}`).split('\n').filter(Boolean).map(line => {
+            const [sha, name] = line.split(/\s+/);
+            return [name, sha];
+          }));
+          const tagObject = refs.get(ref);
+          assert.match(tagObject ?? '', /^[0-9a-f]{40}$/, `Tag ${tag} must already exist on GitHub.`);
+          git('fetch', '--no-tags', '--depth=1', 'origin', ref);
+          assert.equal(git('rev-parse', 'FETCH_HEAD'), tagObject, 'The remote tag moved while being resolved.');
+          const commit = git('rev-parse', 'FETCH_HEAD^{commit}');
+          assert.equal(commit, refs.get(`${ref}^{}`) ?? tagObject, 'The fetched tag must resolve to the advertised commit.');
+          assert.equal(commit, process.env.GITHUB_SHA, 'The release tag must point to the exact main commit used to dispatch this workflow, so npm provenance describes the packaged source.');
+          if (expected) assert.equal(commit, expected, 'The tag no longer points to the commit checked by the terminal helper.');
+          const packageVersion = tag.slice(1);
+          appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit}\ntag_object=${tagObject}\nversion=${packageVersion}\ndist_tag=${packageVersion.includes('-') ? 'next' : 'latest'}\n`);
+          console.log(`${tag} -> ${commit} (tag object ${tagObject})`);
+          NODE
+
+  prepare:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.pack.outputs.artifact }}
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+      shasum: ${{ steps.pack.outputs.shasum }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
+      RELEASE_TAG_OBJECT: ${{ needs.resolve.outputs.tag_object }}
+      RELEASE_DIST_TAG: ${{ needs.resolve.outputs.dist_tag }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Use a current npm CLI with native Trusted Publishing support
+        run: |
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npm-trusted-publishing.npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG" >> "$GITHUB_ENV"
+          touch "$NPM_CONFIG_USERCONFIG"
+          npm install --global npm@11.16.0 --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          const node = process.versions.node.split('.').map(Number);
+          const npm = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
+          const [major, minor] = npm.split('.').map(Number);
+          assert(node[0] >= 24, 'Node.js 24 or newer is required.');
+          assert(major > 11 || (major === 11 && minor >= 16), 'npm 11.16 or newer is required.');
+          console.log(`Node.js ${process.versions.node}; npm ${npm}; this preparation job has no OIDC permission.`);
+          NODE
+      - name: Validate package identity, version and unpublished status
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { readFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          assert.equal(pkg.name, 'magpie-turn-guard');
+          assert.equal(pkg.repository?.url, 'https://github.com/cduyzh/magpie-turn-guard.git');
+          assert.equal(pkg.version, process.env.RELEASE_VERSION);
+          assert.equal(`v${pkg.version}`, process.env.RELEASE_TAG);
+          assert.notEqual(pkg.private, true, 'A private package cannot be published.');
+          assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), process.env.RELEASE_COMMIT);
+          const response = await fetch(`https://registry.npmjs.org/magpie-turn-guard/${encodeURIComponent(pkg.version)}`, { signal: AbortSignal.timeout(30000) });
+          assert.equal(response.status, 404, response.ok ? `Version ${pkg.version} already exists on npm; refusing to republish it.` : `Registry lookup failed (${response.status}); refusing to publish.`);
+          console.log(`Validated magpie-turn-guard@${pkg.version}; this version is absent from the public npm registry.`);
+          NODE
+      - name: Run the package checks
+        run: |
+          npm run check
+          test -z "$(git status --porcelain)"
+      - name: Pack once and inspect the exact release artifact
+        id: pack
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const directory = join(process.env.RUNNER_TEMP, 'npm-release');
+          mkdirSync(directory, { recursive: true });
+          const packs = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', directory], { encoding: 'utf8' }));
+          assert.equal(packs.length, 1, 'Exactly one tarball must be created.');
+          const pack = packs[0];
+          assert.equal(pack.name, 'magpie-turn-guard');
+          assert.equal(pack.version, process.env.RELEASE_VERSION);
+          assert.equal(pack.filename, `magpie-turn-guard-${process.env.RELEASE_VERSION}.tgz`);
+          const artifact = join(directory, pack.filename);
+          const bytes = readFileSync(artifact);
+          const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+          const shasum = createHash('sha1').update(bytes).digest('hex');
+          assert.equal(pack.integrity, integrity);
+          assert.equal(pack.shasum, shasum);
+          const manifest = JSON.parse(execFileSync('tar', ['-xOf', artifact, 'package/package.json'], { encoding: 'utf8' }));
+          assert.equal(manifest.name, pack.name);
+          assert.equal(manifest.version, pack.version);
+          assert.equal(manifest.repository?.url, 'https://github.com/cduyzh/magpie-turn-guard.git');
+          const files = new Set(pack.files.map(file => file.path));
+          for (const path of ['src/index.js', 'scripts/codex-bridge.mjs', 'scripts/install-codex-bridge.mjs', 'assets/icon.png', 'options.schema.json', 'README.md', 'TESTING.md', 'CHANGELOG.md', 'LICENSE']) {
+            assert(files.has(path), `Missing required package file: ${path}`);
+          }
+          for (const path of files) {
+            assert(!/(^|\/)(?:\.git|\.github|node_modules|\.npmrc|\.env(?:\..*)?)(?:\/|$)/.test(path), `Unexpected private/development file: ${path}`);
+            assert(!path.startsWith('/') && !path.split('/').includes('..'), `Invalid package path: ${path}`);
+          }
+          writeFileSync(join(directory, 'expected.json'), JSON.stringify({ name: pack.name, version: pack.version, integrity, shasum, artifact }));
+          appendFileSync(process.env.GITHUB_OUTPUT, `artifact=${artifact}\nartifact_name=${pack.filename}\nintegrity=${integrity}\nshasum=${shasum}\n`);
+          console.log(`Inspected ${pack.filename}: ${files.size} files, ${bytes.length} bytes, ${integrity}`);
+          NODE
+      - name: Upload the inspected tarball
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: npm-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.pack.outputs.artifact }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [resolve, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
+      RELEASE_TAG_OBJECT: ${{ needs.resolve.outputs.tag_object }}
+      RELEASE_DIST_TAG: ${{ needs.resolve.outputs.dist_tag }}
+      RELEASE_FILENAME: ${{ needs.prepare.outputs.artifact_name }}
+      RELEASE_INTEGRITY: ${{ needs.prepare.outputs.integrity }}
+      RELEASE_SHASUM: ${{ needs.prepare.outputs.shasum }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Use npm with native Trusted Publishing support
+        run: |
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npm-trusted-publishing.npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG" >> "$GITHUB_ENV"
+          touch "$NPM_CONFIG_USERCONFIG"
+          npm install --global npm@11.16.0 --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/
+      - name: Download the inspected artifact from this run
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: npm-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm-release
+      - name: Recheck the tag, registry and artifact immediately before publishing
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const ref = `refs/tags/${process.env.RELEASE_TAG}`;
+          const refs = new Map(execFileSync('git', ['ls-remote', '--tags', 'https://github.com/cduyzh/magpie-turn-guard.git', ref, `${ref}^{}`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(line => {
+            const [sha, name] = line.split(/\s+/);
+            return [name, sha];
+          }));
+          assert.equal(refs.get(ref), process.env.RELEASE_TAG_OBJECT, 'The release tag was changed or removed.');
+          assert.equal(refs.get(`${ref}^{}`) ?? refs.get(ref), process.env.RELEASE_COMMIT, 'The release commit changed.');
+          assert.equal(process.env.RELEASE_FILENAME, `magpie-turn-guard-${process.env.RELEASE_VERSION}.tgz`);
+          const artifact = join(process.env.RUNNER_TEMP, 'npm-release', process.env.RELEASE_FILENAME);
+          const bytes = readFileSync(artifact);
+          assert.equal(`sha512-${createHash('sha512').update(bytes).digest('base64')}`, process.env.RELEASE_INTEGRITY, 'The inspected tarball was modified.');
+          assert.equal(createHash('sha1').update(bytes).digest('hex'), process.env.RELEASE_SHASUM);
+          const manifest = JSON.parse(execFileSync('tar', ['-xOf', artifact, 'package/package.json'], { encoding: 'utf8' }));
+          assert.equal(manifest.name, 'magpie-turn-guard');
+          assert.equal(manifest.version, process.env.RELEASE_VERSION);
+          assert.equal(manifest.repository?.url, 'https://github.com/cduyzh/magpie-turn-guard.git');
+          const response = await fetch(`https://registry.npmjs.org/magpie-turn-guard/${encodeURIComponent(process.env.RELEASE_VERSION)}`, { signal: AbortSignal.timeout(30000) });
+          assert.equal(response.status, 404, `Registry returned ${response.status}; this release is no longer confirmed unpublished.`);
+          NODE
+      - name: Publish the inspected tarball with OIDC and provenance
+        run: npm publish "$RUNNER_TEMP/npm-release/$RELEASE_FILENAME" --access public --provenance --ignore-scripts --tag "$RELEASE_DIST_TAG" --registry https://registry.npmjs.org/
+      - name: Read back public metadata, provenance and tarball integrity
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const expected = { name: 'magpie-turn-guard', version: process.env.RELEASE_VERSION, integrity: process.env.RELEASE_INTEGRITY, shasum: process.env.RELEASE_SHASUM };
+          const url = `https://registry.npmjs.org/magpie-turn-guard/${encodeURIComponent(expected.version)}`;
+          let lastError;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            try {
+              const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+              assert.equal(response.status, 200, `Public metadata is not ready (${response.status}).`);
+              const metadata = await response.json();
+              assert.equal(metadata.name, expected.name);
+              assert.equal(metadata.version, expected.version);
+              assert.equal(metadata.dist?.integrity, expected.integrity);
+              assert.equal(metadata.dist?.shasum, expected.shasum);
+              assert.equal(metadata.dist?.attestations?.provenance?.predicateType, 'https://slsa.dev/provenance/v1', 'Public npm provenance is not ready.');
+              assert.match(metadata.dist.tarball, /^https:\/\/registry\.npmjs\.org\/magpie-turn-guard\/-\//);
+              const tarball = await fetch(metadata.dist.tarball, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+              assert.equal(tarball.status, 200);
+              const bytes = Buffer.from(await tarball.arrayBuffer());
+              assert.equal(`sha512-${createHash('sha512').update(bytes).digest('base64')}`, expected.integrity, 'The public tarball differs from the inspected release artifact.');
+              const report = `Published and verified ${expected.name}@${expected.version}\nTag: ${process.env.RELEASE_TAG}\nCommit: ${process.env.RELEASE_COMMIT}\nIntegrity: ${expected.integrity}\nhttps://www.npmjs.com/package/${expected.name}/v/${expected.version}\n`;
+              console.log(report);
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\`\`\`text\n${report}\`\`\`\n`);
+              process.exit(0);
+            } catch (error) {
+              lastError = error;
+              console.log(`Public readback attempt ${attempt + 1}/30: ${error.message}`);
+              if (attempt < 29) await delay(5000);
+            }
+          }
+          throw new Error(`npm publish completed, but public verification failed: ${lastError.message}. Inspect npm and this run before taking any further release action.`);
+          NODE

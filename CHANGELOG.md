@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-12-04
+
+- Add a terminal entry point that dispatches and waits for the repository's npm publishing workflow, correlating each request with its exact GitHub Actions run.
+- Publish through GitHub Actions OIDC trusted publishing without a stored npm publish token. Validate the release tag, commit, package version and public registry state before publishing the tested tarball.
+- Document one-time npm trust setup, routine terminal publishing and verification limits; update the versioned icon URL. Provider rules and automatic-compaction behavior are unchanged.
+
 ## 0.2.1 — 2026-12-02
 
 - Default to `providers: {}` so the public middleware only processes explicitly configured providers. Existing saved provider rules remain effective; the opt-in Codex launcher still prepares Xingchi thresholds when explicitly used.

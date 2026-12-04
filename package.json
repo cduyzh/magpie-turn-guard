@@ -1,6 +1,6 @@
 {
   "name": "magpie-turn-guard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Provider-specific turn thresholds and opt-in Codex automatic compaction for Magpie.",
   "type": "module",
   "license": "MIT",
@@ -11,14 +11,15 @@
   "files": ["src", "assets", "scripts/codex-bridge.mjs", "scripts/install-codex-bridge.mjs", "options.schema.json", "README.md", "TESTING.md", "LICENSE", "CHANGELOG.md"],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check src/index.js && node --check scripts/codex-bridge.mjs && node --check scripts/install-codex-bridge.mjs && node --test test/*.test.js",
+    "check": "node --check src/index.js && node --check scripts/codex-bridge.mjs && node --check scripts/install-codex-bridge.mjs && node --check scripts/publish-from-terminal.mjs && node --test test/*.test.js",
     "test:magpie": "node scripts/test-magpie.mjs",
     "test:codex": "node scripts/test-codex.mjs",
-    "bridge:install": "node scripts/install-codex-bridge.mjs"
+    "bridge:install": "node scripts/install-codex-bridge.mjs",
+    "publish:npm": "node scripts/publish-from-terminal.mjs"
   },
   "engines": { "node": ">=22" },
   "magpie": {
-    "icon": "https://raw.githubusercontent.com/cduyzh/magpie-turn-guard/v0.2.1/assets/icon.png",
+    "icon": "https://raw.githubusercontent.com/cduyzh/magpie-turn-guard/v0.2.2/assets/icon.png",
     "middleware": "./src/index.js",
     "options": {
       "enabled": true,

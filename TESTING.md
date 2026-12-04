@@ -1,5 +1,13 @@
 # 验证记录
 
+## v0.2.2 终端发布准备 — 2026-12-04
+
+- Node.js **24.18.0** / npm **11.16.0**：`npm run check` **115/115 PASS**，包含新增的终端发布参数、包身份、已发布版本拒绝、npm 官方源异常停止及并发 Actions run 唯一关联校验。`publish:npm -- --help` 通过，未调度发布。
+- `actionlint 1.7.12` 通过，6 个工作流内嵌 Node 代码块语法检查通过；真实执行 `publish:npm -- v0.2.1 --prepare` 时，脚本因 npm 官方源确认版本已存在而返回非零退出码，未调度 Actions。`git diff --check` 通过。
+- `npm pack --dry-run --ignore-scripts --json` 确认 11 个文件，版本及固定图标 tag 为 `0.2.2`；工作流、测试及维护者终端脚本不包含在插件包中。打包检查不证明 OIDC 绑定或真实发布。
+- `publish.yml` 将 resolve、prepare 与 publish 分为独立 job，仅 publish 获得 `id-token: write`。测试和打包时没有 OIDC 发布权限；发布 job 不检出版本源码，只下载本次 run 的包并校验 SHA-512/SHA-1，使用 `--ignore-scripts` 发布相同的 tarball。tag commit 与调度时的 `GITHUB_SHA` 必须完全相等，避免 npm provenance 声明错误的源码提交。
+- npm CLI 的 `trust github` 支持绑定仓库与 workflow；npm 官方源对当前账户的 trust 查询要求二步验证。一次性配置、OIDC 实际发布及公开 provenance 读回须用后续真实结果分别证明，不能从 dry-run 推导。
+
 ## v0.2.1 安装更新与当前 Codex 回归 — 2026-12-04
 
 - 已安装 Magpie **0.1.5305** / Bun **1.4.5**：使用独立 `XDG_CONFIG_HOME`、`XDG_CACHE_HOME` 和 Bun 缓存，仅安装本插件，依次执行默认分支来源的 `plugin add`、保存星驰 80/90 选项、`plugin update`、`plugin list --json`，全部 exit 0，更新输出 `plugins updated`。读回版本 `0.2.1`、代码提交 `7552574`，选项精确保留。正式 `plugins.json`、插件依赖清单、`bun.lock` 与 `.bun-tag` 前后 SHA-256 相同，未更新其他插件。GUI 更新按钮未点验。

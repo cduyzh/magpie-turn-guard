@@ -19,7 +19,7 @@ magpie plugin add github:cduyzh/magpie-turn-guard
 安装后先配置需要处理的供应商。升级保留 Magpie 中已保存的插件选项；清除选项后恢复为空规则。上述安装来源跟随 GitHub 默认分支，可接收后续更新。需要固定版本时也可安装 tag：
 
 ```sh
-magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.1
+magpie plugin add github:cduyzh/magpie-turn-guard#v0.2.2
 ```
 
 固定 tag 安装不会随 `magpie plugin update` 自动跨版本。升级时请安装新 tag，或改用默认分支。插件在 Magpie 的 Plugins 页面可以关闭、配置和移除；内置 `middleware` 插件必须处于启用状态。
@@ -51,7 +51,7 @@ magpie plugin options magpie-turn-guard '{"language":"zh-CN","providers":{"anoth
 
 ### Codex 自动压缩
 
-安装 `v0.2.1` 插件后，在 Node.js 22 或更新版本下运行一次安装器（macOS 桌面启动器）：
+安装 `v0.2.2` 插件后，在 Node.js 22 或更新版本下运行一次安装器（macOS 桌面启动器）：
 
 ```sh
 node ~/.config/magpie/plugins/node_modules/magpie-turn-guard/scripts/install-codex-bridge.mjs
@@ -196,6 +196,41 @@ npm pack --dry-run
 ```
 
 包遵循 Magpie 的 `package.json -> magpie.middleware` 规范，无 `main/exports`，无需编译。GitHub 仓库标记 `magpie-plugin` topic，便于被 Magpie Discover 搜索；这是独立第三方插件，**不代表社区审核或官方背书**。
+
+## 从本地终端发布 npm
+
+维护者在仓库中运行终端命令，由 GitHub Actions 使用短期 OIDC 身份向 npm 官方源发布。日常发布无需打开 npm 网页，也无需在 GitHub Secrets 中保存 `NPM_TOKEN`。本机只需要 Node.js 22+、已登录且有仓库 Actions 权限的 GitHub CLI `gh`；远端发布使用 Node.js 24。
+
+首次绑定由有 npm 包管理权限的维护者执行（npm CLI 需支持 `npm trust`，本次使用 `11.16.0`）：
+
+```sh
+npm trust github magpie-turn-guard \
+  --repo cduyzh/magpie-turn-guard \
+  --file publish.yml \
+  --allow-publish \
+  --registry=https://registry.npmjs.org
+```
+
+npm 可能要求一次本人二步验证；已有 `npm login` 不保证免除这次验证。绑定完成后，后续由 Actions 发布时使用 OIDC，不走本机 `npm publish` 的浏览器认证。查看可信发布者配置：
+
+```sh
+npm trust list magpie-turn-guard --registry=https://registry.npmjs.org
+```
+
+发布新版本时，先更新 `package.json` 的版本、`magpie.icon` 中的固定 tag、CHANGELOG 与相应说明，提交并推送代码，再创建并推送同名版本 tag。tag 必须与调度时远端 `main` 指向同一个 commit，以确保 npm provenance 声明的源码提交与实际包一致；在发布完成前不要推进 `main`。`v0.2.2` 对应包版本 `0.2.2`；使用未发布过的新版本，npm 已存在的版本不能覆盖。新 tag 推荐普通轻量 tag，避免旧版 Magpie/Bun 的附注 tag 更新误报。
+
+```sh
+# 在仓库中；tag 已推送后执行
+npm run publish:npm -- v0.2.2
+```
+
+命令从默认分支 `main` 调度固定的 `publish.yml`，关联本次请求的唯一 Actions run，输出运行链接并等待结果。工作流校验 tag 指向的 commit、包名和版本，运行检查，打包后发布同一个 `.tgz`，并从 npm 官方源读回发布结果与 integrity。失败时命令返回非零退出码，可通过输出的 Actions 链接检查原因。命令帮助：
+
+```sh
+npm run publish:npm -- --help
+```
+
+工作流与终端脚本保存在 GitHub 源码仓库，属于维护者工具，不随插件安装执行。`npm pack --dry-run` 只能检查打包清单，不能证明 OIDC 已绑定或 npm 发布成功。可信发布的要求见 [npm Trusted Publishers 文档](https://docs.npmjs.com/trusted-publishers/)。
 
 ## English
 
