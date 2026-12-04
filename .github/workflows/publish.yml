@@ -72,7 +72,7 @@ jobs:
             const payload = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8'));
             requireValue(payload.repository === repository && payload.aud === audience && payload.workflow_ref === workflowRef, 'unexpected-identity-claims');
             const claims = {};
-            for (const key of ['iss', 'aud', 'repository', 'ref', 'sha', 'workflow_ref', 'job_workflow_ref', 'environment', 'runner_environment', 'event_name']) {
+            for (const key of ['iss', 'aud', 'sub', 'repository', 'repository_id', 'repository_owner_id', 'ref', 'sha', 'workflow_ref', 'workflow_sha', 'job_workflow_ref', 'environment', 'runner_environment', 'event_name']) {
               if (typeof payload[key] === 'string') claims[key] = sanitize(payload[key]);
             }
             emit({ stage: 'github-identity-claims', claims });
